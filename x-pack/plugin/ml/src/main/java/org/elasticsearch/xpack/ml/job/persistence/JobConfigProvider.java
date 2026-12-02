@@ -87,7 +87,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
-import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import static org.elasticsearch.xpack.core.ClientHelper.ML_ORIGIN;
@@ -784,7 +783,7 @@ public class JobConfigProvider {
      * Validates against the job and runs the ES|QL {@code DESCRIBE} probe as {@code headers} under the config's cloud credential.
      */
     public void validateDatafeedJobAndEsqlQuery(DatafeedConfig config, Map<String, String> headers, ActionListener<Boolean> listener) {
-        validateDatafeedJobAndProbe(config, headers, job -> true, listener);
+        validateDatafeedJobAndProbe(config, headers, true, listener);
     }
 
     /** Validates {@code updated} against its job and runs the ES|QL probe only when its inputs differ from {@code current}. */
@@ -794,20 +793,20 @@ public class JobConfigProvider {
         Map<String, String> headers,
         ActionListener<Boolean> listener
     ) {
-        validateDatafeedJobAndProbe(updated, headers, job -> EsqlDatafeedQueryValidator.updateNeedsProbe(current, updated), listener);
+        validateDatafeedJobAndProbe(updated, headers, EsqlDatafeedQueryValidator.updateNeedsProbe(current, updated), listener);
     }
 
     private void validateDatafeedJobAndProbe(
         DatafeedConfig config,
         Map<String, String> headers,
-        Predicate<Job> needsProbe,
+        boolean needsProbe,
         ActionListener<Boolean> listener
     ) {
         getJob(config.getJobId(), null, ActionListener.wrap(jobBuilder -> {
             try {
                 Job job = jobBuilder.build();
                 DatafeedJobValidator.validate(config, job, xContentRegistry);
-                validateEsqlProbe(config, job, headers, needsProbe.test(job), listener);
+                validateEsqlProbe(config, job, headers, needsProbe, listener);
             } catch (Exception e) {
                 listener.onFailure(e);
             }
