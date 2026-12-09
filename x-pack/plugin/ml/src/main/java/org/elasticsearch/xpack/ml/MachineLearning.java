@@ -112,6 +112,7 @@ import org.elasticsearch.xpack.core.ml.action.DeleteTrainedModelAssignmentAction
 import org.elasticsearch.xpack.core.ml.action.EstimateModelMemoryAction;
 import org.elasticsearch.xpack.core.ml.action.EvaluateDataFrameAction;
 import org.elasticsearch.xpack.core.ml.action.ExplainDataFrameAnalyticsAction;
+import org.elasticsearch.xpack.core.ml.action.ExportJobAction;
 import org.elasticsearch.xpack.core.ml.action.FinalizeJobExecutionAction;
 import org.elasticsearch.xpack.core.ml.action.FlushJobAction;
 import org.elasticsearch.xpack.core.ml.action.FlushTrainedModelCacheAction;
@@ -245,6 +246,7 @@ import org.elasticsearch.xpack.ml.action.job.TransportCloseJobAction;
 import org.elasticsearch.xpack.ml.action.job.TransportDeleteExpiredDataAction;
 import org.elasticsearch.xpack.ml.action.job.TransportDeleteForecastAction;
 import org.elasticsearch.xpack.ml.action.job.TransportDeleteJobAction;
+import org.elasticsearch.xpack.ml.action.job.TransportExportJobAction;
 import org.elasticsearch.xpack.ml.action.job.TransportFinalizeJobExecutionAction;
 import org.elasticsearch.xpack.ml.action.job.TransportFlushJobAction;
 import org.elasticsearch.xpack.ml.action.job.TransportForecastJobAction;
@@ -440,6 +442,7 @@ import org.elasticsearch.xpack.ml.rest.job.RestCloseJobAction;
 import org.elasticsearch.xpack.ml.rest.job.RestDeleteForecastAction;
 import org.elasticsearch.xpack.ml.rest.job.RestDeleteJobAction;
 import org.elasticsearch.xpack.ml.rest.job.RestEstimateModelMemoryAction;
+import org.elasticsearch.xpack.ml.rest.job.RestExportJobAction;
 import org.elasticsearch.xpack.ml.rest.job.RestFlushJobAction;
 import org.elasticsearch.xpack.ml.rest.job.RestForecastJobAction;
 import org.elasticsearch.xpack.ml.rest.job.RestGetJobStatsAction;
@@ -877,6 +880,9 @@ public class MachineLearning extends Plugin
      * toggled per-cluster/per-project at runtime.
      */
     public static final FeatureFlag ESQL_DATAFEEDS_FEATURE_FLAG = new FeatureFlag("esql_datafeeds");
+
+    /** Gates the internal job export endpoint. On in snapshot builds, off in release builds unless the system property is set. */
+    public static final FeatureFlag JOB_EXPORT_FEATURE_FLAG = new FeatureFlag("ml_job_export");
 
     /**
      * The time that has to pass after scaling up, before scaling down is allowed.
@@ -1708,6 +1714,9 @@ public class MachineLearning extends Plugin
             restHandlers.add(new RestStartDatafeedAction());
             restHandlers.add(new RestStopDatafeedAction());
             restHandlers.add(new RestDeleteModelSnapshotAction());
+            if (JOB_EXPORT_FEATURE_FLAG.isEnabled()) {
+                restHandlers.add(new RestExportJobAction());
+            }
             restHandlers.add(new RestForecastJobAction());
             restHandlers.add(new RestDeleteForecastAction());
             restHandlers.add(new RestGetCalendarsAction());
@@ -1815,6 +1824,9 @@ public class MachineLearning extends Plugin
             actionHandlers.add(new ActionHandler(StopDatafeedAction.INSTANCE, TransportStopDatafeedAction.class));
             actionHandlers.add(new ActionHandler(IsolateDatafeedAction.INSTANCE, TransportIsolateDatafeedAction.class));
             actionHandlers.add(new ActionHandler(DeleteModelSnapshotAction.INSTANCE, TransportDeleteModelSnapshotAction.class));
+            if (JOB_EXPORT_FEATURE_FLAG.isEnabled()) {
+                actionHandlers.add(new ActionHandler(ExportJobAction.INSTANCE, TransportExportJobAction.class));
+            }
             actionHandlers.add(new ActionHandler(UpdateProcessAction.INSTANCE, TransportUpdateProcessAction.class));
             actionHandlers.add(new ActionHandler(ForecastJobAction.INSTANCE, TransportForecastJobAction.class));
             actionHandlers.add(new ActionHandler(DeleteForecastAction.INSTANCE, TransportDeleteForecastAction.class));
