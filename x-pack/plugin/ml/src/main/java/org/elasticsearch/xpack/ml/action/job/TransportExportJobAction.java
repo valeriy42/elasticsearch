@@ -30,6 +30,7 @@ import org.elasticsearch.xpack.core.ml.datafeed.DatafeedConfig;
 import org.elasticsearch.xpack.core.ml.job.config.Job;
 import org.elasticsearch.xpack.core.ml.job.config.JobState;
 import org.elasticsearch.xpack.core.ml.job.messages.Messages;
+import org.elasticsearch.xpack.core.ml.job.persistence.AnomalyDetectorsIndex;
 import org.elasticsearch.xpack.core.ml.job.process.autodetect.state.ModelSnapshot;
 import org.elasticsearch.xpack.ml.datafeed.persistence.DatafeedConfigProvider;
 import org.elasticsearch.xpack.ml.job.JobManager;
@@ -83,7 +84,7 @@ public class TransportExportJobAction extends HandledTransportAction<ExportJobAc
         this.jobManager = jobManager;
         this.jobResultsProvider = jobResultsProvider;
         this.datafeedConfigProvider = datafeedConfigProvider;
-        this.stateAccess = new JobExportStateAccess(client);
+        this.stateAccess = new JobExportStateAccess(client, this::stateWriteIndex);
         this.mlControllerHolder = mlControllerHolder;
         this.threadPool = transportService.getThreadPool();
     }
@@ -123,6 +124,11 @@ public class TransportExportJobAction extends HandledTransportAction<ExportJobAc
                 }));
             }, l::onFailure);
         }));
+    }
+
+    private String stateWriteIndex() {
+        var alias = clusterService.state().metadata().getDefaultProject().getIndicesLookup().get(AnomalyDetectorsIndex.jobStateIndexWriteAlias());
+        return alias == null || alias.getWriteIndex() == null ? null : alias.getWriteIndex().getName();
     }
 
     private boolean isOpen(Job job) {

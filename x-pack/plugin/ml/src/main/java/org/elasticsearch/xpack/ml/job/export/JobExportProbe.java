@@ -43,6 +43,15 @@ public final class JobExportProbe {
         log("model_missing", "attempt=" + attempt);
     }
 
+    public void positions(java.util.List<StatePos> model, java.util.Collection<StatePos> categorizer) {
+        long modelLast = model.stream().mapToLong(StatePos::seqNo).max().orElse(-1);
+        long catFirst = categorizer.stream().mapToLong(StatePos::seqNo).min().orElse(-1);
+        long catLast = categorizer.stream().mapToLong(StatePos::seqNo).max().orElse(-1);
+        log("positions", "model_last=" + modelLast + " cat_first=" + catFirst + " cat_last=" + catLast + " gap=" + (catFirst - modelLast - 1)
+            + " cat_span=" + (catLast - modelLast - 1) + " same_index=" + (model.stream().allMatch(p -> p.index().equals(model.get(0).index()))
+            && categorizer.stream().allMatch(p -> p.index().equals(model.get(0).index()))));
+    }
+
     public void verdict(JobExportConsistency.Verdict verdict) {
         log("verdict", "verdict=" + verdict);
     }

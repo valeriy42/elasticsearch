@@ -100,6 +100,7 @@ public final class JobExportPreflight {
                     l2.onResponse(new StateDocs(modelIds, categorizerIds, Map.of()));
                     return;
                 }
+                probe.positions(modelIds.stream().map(existing::get).toList(), found.values());
                 JobExportConsistency.check(job.getId(), modelIds.stream().map(existing::get).toList(), found.values(), order, l2.delegateFailureAndWrap((l3, verdict) -> {
                     probe.verdict(verdict);
                     if (verdict != JobExportConsistency.Verdict.CONSISTENT && probe.oracle() == false) {

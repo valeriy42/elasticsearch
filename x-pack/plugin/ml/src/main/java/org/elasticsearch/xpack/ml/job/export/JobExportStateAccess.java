@@ -20,6 +20,7 @@ import org.elasticsearch.xpack.core.ml.job.persistence.AnomalyDetectorsIndex;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import static org.elasticsearch.xpack.core.ClientHelper.ML_ORIGIN;
 import static org.elasticsearch.xpack.core.ClientHelper.executeAsyncWithOrigin;
@@ -32,11 +33,19 @@ public final class JobExportStateAccess
         JobExportStreamer.StateReader {
 
     static final int EXISTENCE_BATCH = 500;
+    static final int MAX_DOCS_BETWEEN = 1000;
 
     private final Client client;
+    private final Supplier<String> writeIndex;
 
-    public JobExportStateAccess(Client client) {
+    public JobExportStateAccess(Client client, Supplier<String> writeIndex) {
         this.client = client;
+        this.writeIndex = writeIndex;
+    }
+
+    @Override
+    public String writeIndex() {
+        return writeIndex.get();
     }
 
     @Override
@@ -81,17 +90,22 @@ public final class JobExportStateAccess
 
     @Override
     public void modelStateWrittenBetween(String jobId, String index, long afterSeqNo, long beforeSeqNo, ActionListener<Boolean> listener) {
-        // The _id prefix also matches the documents of a job whose ID starts with this job's ID plus "_model_state_", so a hit is only a
-        // candidate. A page of ten is enough because a persist writes its model state documents in a row.
+        long between = beforeSeqNo - afterSeqNo - 1;
+        if (between <= 0) {
+            listener.onResponse(false);
+            return;
+        }
+        if (between > MAX_DOCS_BETWEEN) {
+            // So many writes by other persists between the two cannot be told apart from a later persist of this job.
+            listener.onResponse(true);
+            return;
+        }
+        // _seq_no is dense within a shard, so the range holds at most {@code between} documents. A job's model state documents are found
+        // by ID because _id does not support prefix queries.
         SearchRequest request = new SearchRequest(index).source(
-            new SearchSourceBuilder().size(10)
+            new SearchSourceBuilder().size((int) between)
                 .fetchSource(false)
-                .sort("_seq_no")
-                .query(
-                    QueryBuilders.boolQuery()
-                        .filter(QueryBuilders.prefixQuery("_id", jobId + "_model_state_"))
-                        .filter(QueryBuilders.rangeQuery("_seq_no").gt(afterSeqNo).lt(beforeSeqNo))
-                )
+                .query(QueryBuilders.rangeQuery("_seq_no").gt(afterSeqNo).lt(beforeSeqNo))
         );
         executeAsyncWithOrigin(client, ML_ORIGIN, TransportSearchAction.TYPE, request, ActionListener.wrap(response -> {
             boolean found = false;

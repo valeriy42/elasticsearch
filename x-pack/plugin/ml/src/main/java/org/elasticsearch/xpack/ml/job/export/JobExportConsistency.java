@@ -25,12 +25,19 @@ public final class JobExportConsistency {
         STATE_NEWER,
         /** The categorizer documents are from an earlier persist than the exported snapshot. */
         STATE_OLDER,
-        /** The documents are in different state indices, where {@code _seq_no} does not compare. A rollover split the persist. */
+        /**
+         * The documents are not all in the current write index of the state indices. {@code _seq_no} does not compare across indices,
+         * and after a rollover a later persist writes its model state to the new index while the categorizer document is overwritten in
+         * place in the old one, so the check cannot see that persist.
+         */
         INDEX_MISMATCH
     }
 
     /** Asks whether a later persist wrote model state of the job between two writes. */
     public interface StateOrder {
+        /** The index that the state write alias points to now, or null if it has none. */
+        String writeIndex();
+
         void modelStateWrittenBetween(String jobId, String index, long afterSeqNo, long beforeSeqNo, ActionListener<Boolean> listener);
     }
 
@@ -44,7 +51,8 @@ public final class JobExportConsistency {
         ActionListener<Verdict> listener
     ) {
         String index = modelState.get(0).index();
-        if (modelState.stream().anyMatch(p -> p.index().equals(index) == false)
+        if (index.equals(order.writeIndex()) == false
+            || modelState.stream().anyMatch(p -> p.index().equals(index) == false)
             || categorizerState.stream().anyMatch(p -> p.index().equals(index) == false)) {
             listener.onResponse(Verdict.INDEX_MISMATCH);
             return;
