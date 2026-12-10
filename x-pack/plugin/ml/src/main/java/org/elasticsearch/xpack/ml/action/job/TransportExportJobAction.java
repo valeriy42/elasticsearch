@@ -33,6 +33,7 @@ import org.elasticsearch.xpack.core.ml.job.process.autodetect.state.ModelSnapsho
 import org.elasticsearch.xpack.ml.datafeed.persistence.DatafeedConfigProvider;
 import org.elasticsearch.xpack.ml.job.JobManager;
 import org.elasticsearch.xpack.ml.job.export.ChunkedZipSink;
+import org.elasticsearch.xpack.ml.job.export.JobExportDatafeedJson;
 import org.elasticsearch.xpack.ml.job.export.JobExportManifest;
 import org.elasticsearch.xpack.ml.job.export.JobExportPreflight;
 import org.elasticsearch.xpack.ml.job.export.JobExportSelection;
@@ -146,7 +147,7 @@ public class TransportExportJobAction extends HandledTransportAction<ExportJobAc
                 stateDocs.categorizerStateDocIds()
             ),
             toJson(job),
-            datafeed == null ? null : toJson(datafeed),
+            datafeed == null ? null : JobExportDatafeedJson.toJson(datafeed),
             toJson(snapshot),
             stateDocs.modelStateDocIds(),
             stateDocs.categorizerStateDocIds()
