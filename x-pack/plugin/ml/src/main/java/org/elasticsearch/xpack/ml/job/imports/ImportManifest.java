@@ -27,6 +27,7 @@ public record ImportManifest(Instant exportTime, JobExportManifest.Source source
     public record JobEntry(
         String jobId,
         String snapshotId,
+        String minVersion,
         int snapshotDocCount,
         int categorizerStateDocCount,
         @Nullable String latestRecordTimeStamp,
@@ -78,6 +79,7 @@ public record ImportManifest(Instant exportTime, JobExportManifest.Source source
                 new JobEntry(
                     string(job, "job_id"),
                     string(job, "snapshot_id"),
+                    string(job, "min_version"),
                     integer(job, "snapshot_doc_count"),
                     integer(job, "categorizer_state_doc_count"),
                     (String) job.get("latest_record_time_stamp"),

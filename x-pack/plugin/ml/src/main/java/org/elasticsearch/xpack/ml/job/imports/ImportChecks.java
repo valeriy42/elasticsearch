@@ -10,6 +10,8 @@ import org.elasticsearch.common.bytes.BytesArray;
 import org.elasticsearch.common.xcontent.XContentHelper;
 import org.elasticsearch.rest.RestStatus;
 import org.elasticsearch.xcontent.XContentType;
+import org.elasticsearch.xpack.core.ml.MachineLearningField;
+import org.elasticsearch.xpack.core.ml.MlConfigVersion;
 import org.elasticsearch.xpack.core.ml.action.ImportJobAction.Warning;
 import org.elasticsearch.xpack.ml.job.export.JobExportManifest;
 
@@ -18,34 +20,76 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** The named checks of the import contract that need no write. Each failure carries the check name. */
 final class ImportChecks {
 
     private ImportChecks() {}
 
-    /** Check 2. A bundle is imported only into a node of the same Elasticsearch build and the same ML native build. */
-    static void sameBuild(JobExportManifest.Source bundle, JobExportManifest.Source local) {
-        if (bundle.esBuildHash() == null || bundle.esBuildHash().equals(local.esBuildHash()) == false) {
+    private static final Pattern MAJOR_MINOR = Pattern.compile("^(\\d+)\\.(\\d+)\\.");
+
+    /** Check 2 (decisions Q26 to Q28). Source and target run the same major and minor version. Any patch and any build pass. */
+    static void esVersionDiffers(JobExportManifest.Source bundle, JobExportManifest.Source local) {
+        String exported = majorMinor(bundle.esVersion());
+        if (exported.equals(majorMinor(local.esVersion())) == false) {
             throw new ImportFailure(
-                "same_build",
+                "es_version_differs",
                 RestStatus.BAD_REQUEST,
-                "the bundle was exported by Elasticsearch build ["
-                    + bundle.esBuildHash()
-                    + "]. This node runs build ["
-                    + local.esBuildHash()
-                    + "]."
+                "the bundle was exported by Elasticsearch ["
+                    + bundle.esVersion()
+                    + "]. This node runs ["
+                    + local.esVersion()
+                    + "]. Import needs the same major and minor version. Upgrade the source or the target to the same minor first."
             );
         }
-        if (bundle.mlCppBuild().equals(local.mlCppBuild()) == false) {
+    }
+
+    private static String majorMinor(String version) {
+        Matcher matcher = MAJOR_MINOR.matcher(version);
+        if (matcher.find() == false) {
             throw new ImportFailure(
-                "same_build",
+                "es_version_differs",
                 RestStatus.BAD_REQUEST,
-                "the bundle was exported with ML native build ["
-                    + bundle.mlCppBuild()
-                    + "]. This node runs build ["
-                    + local.mlCppBuild()
-                    + "]."
+                "[" + version + "] is not an Elasticsearch release version."
+            );
+        }
+        return matcher.group(1) + "." + matcher.group(2);
+    }
+
+    private static MlConfigVersion minVersion(ImportManifest.JobEntry job) {
+        try {
+            return MlConfigVersion.fromString(job.minVersion());
+        } catch (IllegalArgumentException e) {
+            throw new ImportFailure("manifest", RestStatus.BAD_REQUEST, "min_version [" + job.minVersion() + "] is not a version.", e);
+        }
+    }
+
+    /** Check 2 (decision Q28). A native open on a node below the snapshot {@code min_version} is refused, so the import is too. */
+    static void snapshotMinVersionAboveTarget(ImportManifest.JobEntry job, MlConfigVersion target) {
+        if (minVersion(job).after(target)) {
+            throw new ImportFailure(
+                "snapshot_min_version_above_target",
+                RestStatus.BAD_REQUEST,
+                "snapshot [" + job.snapshotId() + "] needs ML config version [" + job.minVersion() + "]. This node has [" + target + "]."
+            );
+        }
+    }
+
+    /** Check 3 (decision Q28). The same floor as the native open ({@code TransportOpenJobAction}), with the way out. */
+    static void snapshotTooOld(ImportManifest.JobEntry job) {
+        if (minVersion(job).before(MachineLearningField.MIN_SUPPORTED_SNAPSHOT_VERSION)) {
+            throw new ImportFailure(
+                "snapshot_too_old",
+                RestStatus.BAD_REQUEST,
+                "snapshot ["
+                    + job.snapshotId()
+                    + "] has min_version ["
+                    + job.minVersion()
+                    + "], below ["
+                    + MachineLearningField.MIN_SUPPORTED_SNAPSHOT_VERSION
+                    + "]. Revert the source job to a newer model snapshot or reset it, then export again."
             );
         }
     }

@@ -88,6 +88,18 @@ final class TestBundle {
         withChecksums();
     }
 
+    /** Replaces the {@code min_version} of the manifest. The default is 9.7.0. */
+    TestBundle withMinVersion(String from, String to) {
+        entries.put(
+            "manifest.json",
+            new String(entries.get("manifest.json"), StandardCharsets.UTF_8).replace(
+                "\"min_version\":\"" + from + "\"",
+                "\"min_version\":\"" + to + "\""
+            ).getBytes(StandardCharsets.UTF_8)
+        );
+        return withChecksums();
+    }
+
     /** Writes {@code checksums.json} for the current entries, as the last entry. */
     TestBundle withChecksums() {
         entries.remove("checksums.json");

@@ -13,6 +13,7 @@ import org.elasticsearch.common.bytes.BytesReference;
 import org.elasticsearch.core.Nullable;
 import org.elasticsearch.core.TimeValue;
 import org.elasticsearch.rest.RestStatus;
+import org.elasticsearch.xpack.core.ml.MlConfigVersion;
 import org.elasticsearch.xpack.core.ml.action.ImportJobAction;
 import org.elasticsearch.xpack.core.ml.action.ImportJobAction.Warning;
 import org.elasticsearch.xpack.core.ml.job.process.autodetect.state.ModelSnapshot;
@@ -120,7 +121,9 @@ public final class JobImporter {
             checksums.put(manifestEntry.name(), manifestEntry.sha256());
             ImportManifest manifest = ImportManifest.parse(manifestEntry.content());
             JobExportManifest.Source local = target.localSource();
-            ImportChecks.sameBuild(manifest.source(), local);
+            ImportChecks.esVersionDiffers(manifest.source(), local);
+            ImportChecks.snapshotMinVersionAboveTarget(manifest.job(), MlConfigVersion.CURRENT);
+            ImportChecks.snapshotTooOld(manifest.job());
             ImportChecks.entryCounts(manifest.job());
 
             String sourceJobId = manifest.job().jobId();
@@ -200,6 +203,18 @@ public final class JobImporter {
                     "snapshot_matches_manifest",
                     RestStatus.BAD_REQUEST,
                     "snapshot.json holds snapshot [" + snapshot.get("snapshot_id") + "] of job [" + snapshot.get("job_id") + "]."
+                );
+            }
+            if (snapshot.get("min_version") != null
+                && manifest.job().minVersion().equals(snapshot.get("min_version").toString()) == false) {
+                throw new ImportFailure(
+                    "snapshot_matches_manifest",
+                    RestStatus.BAD_REQUEST,
+                    "snapshot.json has min_version ["
+                        + snapshot.get("min_version")
+                        + "]. The manifest has ["
+                        + manifest.job().minVersion()
+                        + "]."
                 );
             }
             if (created.modelMemoryLimitBytes() != null

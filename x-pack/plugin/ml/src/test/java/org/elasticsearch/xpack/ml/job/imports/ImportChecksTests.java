@@ -8,6 +8,7 @@ package org.elasticsearch.xpack.ml.job.imports;
 
 import org.elasticsearch.rest.RestStatus;
 import org.elasticsearch.test.ESTestCase;
+import org.elasticsearch.xpack.core.ml.MlConfigVersion;
 import org.elasticsearch.xpack.core.ml.action.ImportJobAction.Warning;
 import org.elasticsearch.xpack.ml.job.export.JobExportManifest;
 
@@ -16,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
@@ -26,25 +28,59 @@ public class ImportChecksTests extends ESTestCase {
         return new JobExportManifest.Source("uuid", "9.7.0", hash, ml, arch, os);
     }
 
-    public void testSameBuildNeedsEqualHashAndNativeBuild() {
-        ImportChecks.sameBuild(source("h", "m", "aarch64", "macos"), source("h", "m", "amd64", "linux"));
-        ImportFailure hash = expectThrows(
+    private static JobExportManifest.Source atVersion(String esVersion) {
+        return new JobExportManifest.Source("uuid", esVersion, "h", "m", "a", "o");
+    }
+
+    private static ImportManifest.JobEntry jobWithMinVersion(String minVersion) {
+        return new ImportManifest.JobEntry("job", "s1", minVersion, 1, 0, null, List.of(), null, List.of(), List.of(), List.of());
+    }
+
+    public void testSameMajorAndMinorPassesWhateverThePatchAndTheBuild() {
+        ImportChecks.esVersionDiffers(atVersion("9.7.0"), atVersion("9.7.3"));
+        ImportChecks.esVersionDiffers(atVersion("9.7.3"), atVersion("9.7.0-SNAPSHOT"));
+        ImportChecks.esVersionDiffers(source("h1", "m1", "a", "o"), source("h2", "m2", "a", "o"));
+    }
+
+    public void testDifferentMajorOrMinorIsRejected() {
+        for (String other : List.of("9.6.9", "9.8.0", "8.7.0", "10.7.0")) {
+            ImportFailure e = expectThrows(ImportFailure.class, () -> ImportChecks.esVersionDiffers(atVersion("9.7.0"), atVersion(other)));
+            assertThat(e.check(), equalTo("es_version_differs"));
+            assertThat(e.status(), equalTo(RestStatus.BAD_REQUEST));
+        }
+        assertThat(
+            expectThrows(ImportFailure.class, () -> ImportChecks.esVersionDiffers(atVersion("nine"), atVersion("9.7.0"))).check(),
+            equalTo("es_version_differs")
+        );
+    }
+
+    public void testSnapshotMinVersionAboveTheTargetIsRejected() {
+        ImportChecks.snapshotMinVersionAboveTarget(jobWithMinVersion("9.0.0"), MlConfigVersion.CURRENT);
+        ImportChecks.snapshotMinVersionAboveTarget(jobWithMinVersion(MlConfigVersion.CURRENT.toString()), MlConfigVersion.CURRENT);
+        ImportFailure e = expectThrows(
             ImportFailure.class,
-            () -> ImportChecks.sameBuild(source("h1", "m", "a", "o"), source("h2", "m", "a", "o"))
+            () -> ImportChecks.snapshotMinVersionAboveTarget(jobWithMinVersion("9.0.0"), MlConfigVersion.V_8_9_0)
         );
-        assertThat(hash.check(), equalTo("same_build"));
-        assertThat(hash.status(), equalTo(RestStatus.BAD_REQUEST));
+        assertThat(e.check(), equalTo("snapshot_min_version_above_target"));
+        assertThat(e.status(), equalTo(RestStatus.BAD_REQUEST));
         assertThat(
-            expectThrows(ImportFailure.class, () -> ImportChecks.sameBuild(source("h", "m1", "a", "o"), source("h", "m2", "a", "o")))
-                .check(),
-            equalTo("same_build")
+            expectThrows(
+                ImportFailure.class,
+                () -> ImportChecks.snapshotMinVersionAboveTarget(jobWithMinVersion("x"), MlConfigVersion.CURRENT)
+            ).check(),
+            equalTo("manifest")
         );
-        // A bundle from before the build hash was written cannot be shown to match.
-        assertThat(
-            expectThrows(ImportFailure.class, () -> ImportChecks.sameBuild(source(null, "m", "a", "o"), source("h", "m", "a", "o")))
-                .check(),
-            equalTo("same_build")
-        );
+    }
+
+    public void testSnapshotBelowTheFloorIsRejectedWithTheUpgradeHint() {
+        ImportChecks.snapshotTooOld(jobWithMinVersion("8.3.0"));
+        ImportChecks.snapshotTooOld(jobWithMinVersion("9.0.0"));
+        for (String old : List.of("8.2.0", "7.17.0", "6.3.0")) {
+            ImportFailure e = expectThrows(ImportFailure.class, () -> ImportChecks.snapshotTooOld(jobWithMinVersion(old)));
+            assertThat(e.check(), equalTo("snapshot_too_old"));
+            assertThat(e.status(), equalTo(RestStatus.BAD_REQUEST));
+            assertThat(e.getMessage(), containsString("newer model snapshot"));
+        }
     }
 
     public void testArchitectureNamesAreNormalizedBeforeTheyAreCompared() {

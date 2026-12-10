@@ -16,6 +16,7 @@ import org.elasticsearch.xpack.ml.job.export.JobExportManifest;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -271,12 +272,40 @@ public class JobImporterTests extends ESTestCase {
         assertThat(target.calls, empty());
     }
 
-    public void testBuildMismatchIsRejectedBeforeAnyWrite() {
-        target.local = new JobExportManifest.Source("uuid-2", "9.7.0", "other-hash", "ml-1", "amd64", "linux");
-        ImportFailure e = fails(new TestBundle(false, false, 1), null);
-        assertThat(e.check(), equalTo("same_build"));
-        assertThat(e.status(), equalTo(RestStatus.BAD_REQUEST));
+    public void testVersionChecksRunBeforeAnyWrite() throws IOException {
+        target.local = new JobExportManifest.Source("uuid-2", "9.8.1", "other-hash", "ml-1", "amd64", "linux");
+        ImportFailure minor = fails(new TestBundle(false, false, 1), null);
+        assertThat(minor.check(), equalTo("es_version_differs"));
+        assertThat(minor.status(), equalTo(RestStatus.BAD_REQUEST));
         assertThat(target.calls, empty());
+
+        target.local = new JobExportManifest.Source("uuid-2", "9.7.4", "other-hash", "ml-2", "amd64", "linux");
+        run(new TestBundle(false, false, 1), null);
+        assertThat(target.calls, hasItem("putJob:src-job"));
+    }
+
+    public void testSnapshotMinVersionIsCheckedBeforeAnyWrite() {
+        ImportFailure above = fails(new TestBundle(false, false, 1).withMinVersion("9.7.0", "99.0.0"), null);
+        assertThat(above.check(), equalTo("snapshot_min_version_above_target"));
+        assertThat(target.calls, empty());
+
+        ImportFailure old = fails(new TestBundle(false, false, 1).withMinVersion("9.7.0", "8.2.0"), null);
+        assertThat(old.check(), equalTo("snapshot_too_old"));
+        assertThat(old.getMessage().contains("newer model snapshot"), equalTo(true));
+        assertThat(target.calls, empty());
+    }
+
+    public void testSnapshotDocumentMustCarryTheMinVersionOfTheManifest() {
+        TestBundle bundle = new TestBundle(false, false, 1);
+        bundle.entries.put(
+            bundle.name("snapshot.json"),
+            new String(bundle.entries.get(bundle.name("snapshot.json")), StandardCharsets.UTF_8).replace(
+                "\"snapshot_id\"",
+                "\"min_version\":\"7.0.0\",\"snapshot_id\""
+            ).getBytes(StandardCharsets.UTF_8)
+        );
+        ImportFailure e = fails(bundle.withChecksums(), null);
+        assertThat(e.check(), equalTo("snapshot_matches_manifest"));
     }
 
     public void testMissingFilterIsRejectedBeforeAnyWrite() {

@@ -9,6 +9,7 @@ package org.elasticsearch.xpack.ml.integration;
 import org.apache.http.entity.ByteArrayEntity;
 import org.apache.http.entity.ContentType;
 import org.apache.http.entity.InputStreamEntity;
+import org.elasticsearch.Build;
 import org.elasticsearch.client.Request;
 import org.elasticsearch.client.RequestOptions;
 import org.elasticsearch.client.Response;
@@ -25,8 +26,10 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.zip.ZipEntry;
@@ -126,19 +129,103 @@ public class JobImportRestIT extends ESRestTestCase {
         assertThat(errorBody(e), containsString("job_exists"));
     }
 
-    public void testBundleFromAnotherBuildIsRejected() throws Exception {
-        byte[] bundle = exportedClosedJob("import-it-build");
-        byte[] other = new String(manifestOf(bundle), StandardCharsets.UTF_8).replaceAll(
-            "\"es_build_hash\":\"[^\"]*\"",
-            "\"es_build_hash\":\"0000\""
-        ).getBytes(StandardCharsets.UTF_8);
+    public void testBundleFromAnotherMinorIsRejectedAndFromAnotherPatchIsImported() throws Exception {
+        byte[] bundle = exportedClosedJob("import-it-version");
         ResponseException e = expectThrows(
             ResponseException.class,
-            () -> importBundle(replaceManifest(bundle, other), "import-it-build-copy", false)
+            () -> importBundle(withManifestField(bundle, "es_version", "8.19.0"), "import-it-version-copy", false)
         );
         assertThat(e.getResponse().getStatusLine().getStatusCode(), equalTo(400));
-        assertThat(errorBody(e), containsString("same_build"));
-        assertJobDoesNotExist("import-it-build-copy");
+        assertThat(errorBody(e), containsString("es_version_differs"));
+        assertJobDoesNotExist("import-it-version-copy");
+
+        // Same minor, another patch and another build: this passes.
+        byte[] patch = withManifestField(withManifestField(bundle, "es_version", Build.current().version().replaceAll("\\.\\d+(-.*)?$", ".99")), "es_build_hash", "0000");
+        assertThat(importBundle(patch, "import-it-version-copy", false).getStatusLine().getStatusCode(), equalTo(200));
+    }
+
+    public void testSnapshotBelowTheFloorOrAboveTheTargetIsRejectedBeforeAnyWrite() throws Exception {
+        byte[] bundle = exportedClosedJob("import-it-minver");
+        ResponseException old = expectThrows(
+            ResponseException.class,
+            () -> importBundle(withManifestField(bundle, "min_version", "8.2.0"), "import-it-minver-copy", false)
+        );
+        assertThat(old.getResponse().getStatusLine().getStatusCode(), equalTo(400));
+        assertThat(errorBody(old), containsString("snapshot_too_old"));
+        assertThat(errorBody(old), containsString("newer model snapshot"));
+        ResponseException above = expectThrows(
+            ResponseException.class,
+            () -> importBundle(withManifestField(bundle, "min_version", "99.0.0"), "import-it-minver-copy", false)
+        );
+        assertThat(errorBody(above), containsString("snapshot_min_version_above_target"));
+        assertJobDoesNotExist("import-it-minver-copy");
+        assertNoStateDocuments("import-it-minver-copy");
+    }
+
+    /**
+     * The same-build parity run of decision Q30. The import must leave the job config, the snapshot document and its
+     * model_size_stats as they were, and the imported job must score a replayed span like the source restored to the same snapshot.
+     */
+    @SuppressWarnings("unchecked")
+    public void testImportedJobScoresAReplayedSpanLikeTheRestoredSource() throws Exception {
+        String source = "import-it-parity";
+        String copy = "import-it-parity-copy";
+        byte[] bundle = exportedClosedJob(source);
+        assertThat(importBundle(bundle, copy, false).getStatusLine().getStatusCode(), equalTo(200));
+
+        Map<String, Object> sourceJob = comparableJob(source);
+        Map<String, Object> copyJob = comparableJob(copy);
+        assertThat(copyJob.toString().replace(copy, source), equalTo(sourceJob.toString()));
+        List<Map<String, Object>> snapshots = (List<Map<String, Object>>) entityAsMap(
+            client().performRequest(get("/_ml/anomaly_detectors/" + source + "/model_snapshots"))
+        ).get("model_snapshots");
+        List<Map<String, Object>> copied = (List<Map<String, Object>>) entityAsMap(
+            client().performRequest(get("/_ml/anomaly_detectors/" + copy + "/model_snapshots"))
+        ).get("model_snapshots");
+        assertThat(copied.size(), equalTo(1));
+        assertThat(copied.get(0).toString().replace(copy, source), equalTo(snapshots.get(0).toString()));
+
+        // The reference: the source restored to the exported snapshot, with the results after it deleted, as the import does.
+        Request revert = new Request("POST", "/_ml/anomaly_detectors/" + source + "/model_snapshots/" + snapshots.get(0).get("snapshot_id") + "/_revert");
+        revert.setJsonEntity("{\"delete_intervening_results\": true}");
+        client().performRequest(revert);
+        List<Object> expected = replayedScores(source);
+        assertThat(expected.isEmpty(), equalTo(false));
+        assertThat(replayedScores(copy), equalTo(expected));
+    }
+
+    private Map<String, Object> comparableJob(String jobId) throws IOException {
+        @SuppressWarnings("unchecked")
+        Map<String, Object> job = new java.util.TreeMap<>(
+            ((List<Map<String, Object>>) entityAsMap(client().performRequest(get("/_ml/anomaly_detectors/" + jobId))).get("jobs")).get(0)
+        );
+        for (String serverAssigned : List.of("job_id", "create_time", "finished_time", "job_version", "custom_settings")) {
+            job.remove(serverAssigned);
+        }
+        return job;
+    }
+
+    /** Opens the job, posts 48 more hourly values with one spike, closes it and returns the bucket scores of that span. */
+    @SuppressWarnings("unchecked")
+    private List<Object> replayedScores(String jobId) throws IOException {
+        long start = 1_700_000_000L + 200 * 3600L;
+        client().performRequest(new Request("POST", "/_ml/anomaly_detectors/" + jobId + "/_open"));
+        StringBuilder data = new StringBuilder();
+        for (int hour = 200; hour < 248; hour++) {
+            data.append("{\"time\":").append(1_700_000_000L + hour * 3600L).append(",\"value\":").append(hour == 230 ? 100 : 10 + hour % 7).append("}\n");
+        }
+        Request post = new Request("POST", "/_ml/anomaly_detectors/" + jobId + "/_data");
+        post.setJsonEntity(data.toString());
+        post.setOptions(RequestOptions.DEFAULT.toBuilder().setWarningsHandler(WarningsHandler.PERMISSIVE));
+        client().performRequest(post);
+        client().performRequest(new Request("POST", "/_ml/anomaly_detectors/" + jobId + "/_close"));
+        Request buckets = new Request("GET", "/_ml/anomaly_detectors/" + jobId + "/results/buckets");
+        buckets.setJsonEntity("{\"start\": \"" + start * 1000 + "\", \"sort\": \"timestamp\", \"desc\": false, \"page\": {\"size\": 1000}}");
+        List<Object> scores = new ArrayList<>();
+        for (Map<String, Object> bucket : (List<Map<String, Object>>) entityAsMap(client().performRequest(buckets)).get("buckets")) {
+            scores.add(bucket.get("timestamp") + ":" + bucket.get("anomaly_score"));
+        }
+        return scores;
     }
 
     public void testCutBundleIsRejectedAndLeavesNoJob() throws Exception {
@@ -252,8 +339,17 @@ public class JobImportRestIT extends ESRestTestCase {
         return (String) jobs.get(0).get("model_snapshot_id");
     }
 
-    private static byte[] manifestOf(byte[] zip) throws IOException {
-        return entryOf(zip, "/manifest.json");
+    /** Replaces a string field of the manifest and keeps the manifest checksum in {@code checksums.json} right. */
+    private static byte[] withManifestField(byte[] zip, String field, String value) throws Exception {
+        String manifest = new String(entryOf(zip, "/manifest.json"), StandardCharsets.UTF_8);
+        byte[] changed = manifest.replaceAll("\"" + field + "\":\"[^\"]*\"", "\"" + field + "\":\"" + value + "\"")
+            .getBytes(StandardCharsets.UTF_8);
+        String sum = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(changed));
+        String checksums = new String(entryOf(zip, "/checksums.json"), StandardCharsets.UTF_8).replaceAll(
+            "(\"manifest.json\":\")[0-9a-f]{64}",
+            "$1" + sum
+        );
+        return replaceEntry(replaceManifest(zip, changed), "/checksums.json", checksums.getBytes(StandardCharsets.UTF_8));
     }
 
     private static byte[] entryOf(byte[] zip, String nameSuffix) throws IOException {
