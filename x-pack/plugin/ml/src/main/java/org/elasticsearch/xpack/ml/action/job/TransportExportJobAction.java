@@ -18,7 +18,9 @@ import org.elasticsearch.common.xcontent.XContentHelper;
 import org.elasticsearch.core.Nullable;
 import org.elasticsearch.injection.guice.Inject;
 import org.elasticsearch.persistent.PersistentTasksCustomMetadata;
+import org.elasticsearch.core.TimeValue;
 import org.elasticsearch.tasks.Task;
+import org.elasticsearch.threadpool.ThreadPool;
 import org.elasticsearch.transport.TransportService;
 import org.elasticsearch.xcontent.ToXContent;
 import org.elasticsearch.xcontent.XContentType;
@@ -26,6 +28,7 @@ import org.elasticsearch.xpack.core.ml.MlTasks;
 import org.elasticsearch.xpack.core.ml.action.ExportJobAction;
 import org.elasticsearch.xpack.core.ml.datafeed.DatafeedConfig;
 import org.elasticsearch.xpack.core.ml.job.config.Job;
+import org.elasticsearch.xpack.core.ml.job.config.JobState;
 import org.elasticsearch.xpack.core.ml.job.messages.Messages;
 import org.elasticsearch.xpack.core.ml.job.process.autodetect.state.ModelSnapshot;
 import org.elasticsearch.xpack.ml.datafeed.persistence.DatafeedConfigProvider;
@@ -50,6 +53,9 @@ import static org.elasticsearch.xpack.core.ml.utils.ToXContentParams.EXCLUDE_GEN
 /** Runs every check that can fail before the first byte, then returns a response that streams the bundle. */
 public class TransportExportJobAction extends HandledTransportAction<ExportJobAction.Request, ExportJobAction.Response> {
 
+    /** Wait before each retry of a missing model state document of an open job: four retries, 1.5 s in all. */
+    private static final long[] MODEL_STATE_BACKOFF_MILLIS = { 100, 200, 400, 800 };
+
     private static final ToXContent.Params EXCLUDE_GENERATED_PARAMS = new ToXContent.MapParams(Map.of(EXCLUDE_GENERATED, "true"));
 
     private final ClusterService clusterService;
@@ -58,6 +64,7 @@ public class TransportExportJobAction extends HandledTransportAction<ExportJobAc
     private final DatafeedConfigProvider datafeedConfigProvider;
     private final JobExportStateAccess stateAccess;
     private final MlControllerHolder mlControllerHolder;
+    private final ThreadPool threadPool;
 
     @Inject
     public TransportExportJobAction(
@@ -77,6 +84,7 @@ public class TransportExportJobAction extends HandledTransportAction<ExportJobAc
         this.datafeedConfigProvider = datafeedConfigProvider;
         this.stateAccess = new JobExportStateAccess(client);
         this.mlControllerHolder = mlControllerHolder;
+        this.threadPool = transportService.getThreadPool();
     }
 
     @Override
@@ -92,12 +100,27 @@ public class TransportExportJobAction extends HandledTransportAction<ExportJobAc
                 }
                 ModelSnapshot snapshot = result.result;
                 findDatafeed(job, l.delegateFailureAndWrap((l2, datafeed) -> {
-                    JobExportPreflight.run(job, snapshot, stateAccess, l2.delegateFailureAndWrap((l3, stateDocs) -> {
-                        l3.onResponse(buildResponse(job, snapshot, datafeed, stateDocs));
-                    }));
+                    JobExportPreflight.run(
+                        job,
+                        snapshot,
+                        isOpen(job),
+                        stateAccess,
+                        new JobExportPreflight.Retry(MODEL_STATE_BACKOFF_MILLIS, this::schedule),
+                        0,
+                        l2.delegateFailureAndWrap((l3, stateDocs) -> l3.onResponse(buildResponse(job, snapshot, datafeed, stateDocs)))
+                    );
                 }));
             }, l::onFailure);
         }));
+    }
+
+    private boolean isOpen(Job job) {
+        var tasks = PersistentTasksCustomMetadata.get(clusterService.state().metadata().getDefaultProject());
+        return MlTasks.getJobState(job.getId(), tasks).isAnyOf(JobState.OPENED, JobState.OPENING);
+    }
+
+    private void schedule(long delayMillis, Runnable task) {
+        threadPool.schedule(task, TimeValue.timeValueMillis(delayMillis), threadPool.generic());
     }
 
     private void findDatafeed(Job job, ActionListener<DatafeedConfig> listener) {

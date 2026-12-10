@@ -10,7 +10,9 @@ import org.elasticsearch.ElasticsearchStatusException;
 import org.elasticsearch.action.ActionListener;
 import org.elasticsearch.rest.RestStatus;
 import org.elasticsearch.test.ESTestCase;
+import org.elasticsearch.xpack.core.ml.job.config.Job;
 import org.elasticsearch.xpack.core.ml.job.process.autodetect.state.CategorizerState;
+import org.elasticsearch.xpack.core.ml.job.process.autodetect.state.ModelSnapshot;
 
 import java.util.HashSet;
 import java.util.Set;
@@ -29,6 +31,10 @@ public class JobExportPreflightTests extends ESTestCase {
         return (ids, listener) -> listener.onResponse(ids.stream().filter(existing::contains).collect(Collectors.toSet()));
     }
 
+    private static void run(Job job, ModelSnapshot snapshot, boolean open, JobExportPreflight.ExistenceChecker checker, ActionListener<JobExportPreflight.StateDocs> l) {
+        JobExportPreflight.run(job, snapshot, open, checker, new JobExportPreflight.Retry(new long[0], (ms, r) -> r.run()), 0, l);
+    }
+
     private static Set<String> categorizerIds(int count) {
         return IntStream.rangeClosed(1, count).mapToObj(n -> CategorizerState.documentId("j", n)).collect(Collectors.toSet());
     }
@@ -37,12 +43,7 @@ public class JobExportPreflightTests extends ESTestCase {
         var snapshot = ExportTestFixtures.snapshot("j", "s1", 3);
         var existing = new HashSet<>(snapshot.stateDocumentIds());
         var docs = safeAwait(
-            (ActionListener<JobExportPreflight.StateDocs> l) -> JobExportPreflight.run(
-                ExportTestFixtures.job("j", "s1", false),
-                snapshot,
-                checkerWith(existing),
-                l
-            )
+            (ActionListener<JobExportPreflight.StateDocs> l) -> run(ExportTestFixtures.job("j", "s1", false), snapshot, false, checkerWith(existing), l)
         );
         assertThat(docs.modelStateDocIds(), equalTo(snapshot.stateDocumentIds()));
         assertThat(docs.categorizerStateDocIds(), hasSize(0));
@@ -55,7 +56,7 @@ public class JobExportPreflightTests extends ESTestCase {
         var e = safeAwaitFailure(
             ElasticsearchStatusException.class,
             JobExportPreflight.StateDocs.class,
-            l -> JobExportPreflight.run(ExportTestFixtures.job("j", "s1", false), snapshot, checkerWith(existing), l)
+            l -> run(ExportTestFixtures.job("j", "s1", false), snapshot, false, checkerWith(existing), l)
         );
         assertThat(e.status(), equalTo(RestStatus.INTERNAL_SERVER_ERROR));
         assertThat(e.getMessage(), containsString("j_model_state_s1#2"));
@@ -67,7 +68,7 @@ public class JobExportPreflightTests extends ESTestCase {
         var e = safeAwaitFailure(
             ElasticsearchStatusException.class,
             JobExportPreflight.StateDocs.class,
-            l -> JobExportPreflight.run(ExportTestFixtures.job("j", "s1", false), snapshot, checkerWith(Set.of()), l)
+            l -> run(ExportTestFixtures.job("j", "s1", false), snapshot, false, checkerWith(Set.of()), l)
         );
         assertThat(e.getMessage(), containsString("and 80 more"));
     }
@@ -78,7 +79,7 @@ public class JobExportPreflightTests extends ESTestCase {
         var e = safeAwaitFailure(
             ElasticsearchStatusException.class,
             JobExportPreflight.StateDocs.class,
-            l -> JobExportPreflight.run(ExportTestFixtures.job("j", "s1", true), snapshot, checkerWith(existing), l)
+            l -> run(ExportTestFixtures.job("j", "s1", true), snapshot, false, checkerWith(existing), l)
         );
         assertThat(e.status(), equalTo(RestStatus.CONFLICT));
     }
@@ -90,12 +91,7 @@ public class JobExportPreflightTests extends ESTestCase {
         existing.addAll(categorizerIds(count));
         existing.add(CategorizerState.documentId("j", count + 2)); // after a gap, so not exported
         var docs = safeAwait(
-            (ActionListener<JobExportPreflight.StateDocs> l) -> JobExportPreflight.run(
-                ExportTestFixtures.job("j", "s1", true),
-                snapshot,
-                checkerWith(existing),
-                l
-            )
+            (ActionListener<JobExportPreflight.StateDocs> l) -> run(ExportTestFixtures.job("j", "s1", true), snapshot, false, checkerWith(existing), l)
         );
         assertThat(docs.categorizerStateDocIds(), hasSize(count));
         assertThat(docs.categorizerStateDocIds().get(0), equalTo(CategorizerState.documentId("j", 1)));
@@ -106,7 +102,7 @@ public class JobExportPreflightTests extends ESTestCase {
         var e = safeAwaitFailure(
             ElasticsearchStatusException.class,
             JobExportPreflight.StateDocs.class,
-            l -> JobExportPreflight.run(ExportTestFixtures.job("j", "s1", true), snapshot, checkerWith(categorizerIds(3)), l)
+            l -> run(ExportTestFixtures.job("j", "s1", true), snapshot, false, checkerWith(categorizerIds(3)), l)
         );
         assertThat(e.status(), equalTo(RestStatus.INTERNAL_SERVER_ERROR));
     }
@@ -121,13 +117,84 @@ public class JobExportPreflightTests extends ESTestCase {
             checkerWith(existing).existing(ids, l);
         };
         safeAwait(
-            (ActionListener<JobExportPreflight.StateDocs> l) -> JobExportPreflight.run(
-                ExportTestFixtures.job("j", "s1", true),
-                snapshot,
-                counting,
-                l
-            )
+            (ActionListener<JobExportPreflight.StateDocs> l) -> run(ExportTestFixtures.job("j", "s1", true), snapshot, false, counting, l)
         );
         assertThat(calls.get(), equalTo(2));
+    }
+
+    public void testOpenJobRetriesAMissingModelStateDocumentAndSucceedsWhenItAppears() {
+        var snapshot = ExportTestFixtures.snapshot("j", "s1", 2);
+        var calls = new AtomicInteger();
+        var waits = new java.util.ArrayList<Long>();
+        JobExportPreflight.ExistenceChecker lagging = (ids, l) -> {
+            var present = new HashSet<>(snapshot.stateDocumentIds());
+            if (calls.incrementAndGet() < 3) {
+                present.remove(snapshot.stateDocumentIds().get(1));
+            }
+            checkerWith(present).existing(ids, l);
+        };
+        var retry = new JobExportPreflight.Retry(new long[] { 100, 200, 400 }, (ms, r) -> {
+            waits.add(ms);
+            r.run();
+        });
+        var docs = safeAwait(
+            (ActionListener<JobExportPreflight.StateDocs> l) -> JobExportPreflight.run(
+                ExportTestFixtures.job("j", "s1", false), snapshot, true, lagging, retry, 0, l
+            )
+        );
+        assertThat(docs.modelStateDocIds(), equalTo(snapshot.stateDocumentIds()));
+        assertThat(waits, equalTo(java.util.List.of(100L, 200L)));
+    }
+
+    public void testOpenJobAnswers409AfterTheLastRetry() {
+        var snapshot = ExportTestFixtures.snapshot("j", "s1", 2);
+        var waits = new java.util.ArrayList<Long>();
+        var retry = new JobExportPreflight.Retry(new long[] { 100, 200, 400 }, (ms, r) -> {
+            waits.add(ms);
+            r.run();
+        });
+        var e = safeAwaitFailure(
+            ElasticsearchStatusException.class,
+            JobExportPreflight.StateDocs.class,
+            l -> JobExportPreflight.run(ExportTestFixtures.job("j", "s1", false), snapshot, true, checkerWith(Set.of()), retry, 0, l)
+        );
+        assertThat(e.status(), equalTo(RestStatus.CONFLICT));
+        assertThat(e.getMessage(), containsString("model_state_in_flux"));
+        assertThat(waits, equalTo(java.util.List.of(100L, 200L, 400L)));
+    }
+
+    public void testClosedJobDoesNotRetry() {
+        var snapshot = ExportTestFixtures.snapshot("j", "s1", 2);
+        var retry = new JobExportPreflight.Retry(new long[] { 100 }, (ms, r) -> fail("closed jobs do not retry"));
+        var e = safeAwaitFailure(
+            ElasticsearchStatusException.class,
+            JobExportPreflight.StateDocs.class,
+            l -> JobExportPreflight.run(ExportTestFixtures.job("j", "s1", false), snapshot, false, checkerWith(Set.of()), retry, 0, l)
+        );
+        assertThat(e.status(), equalTo(RestStatus.INTERNAL_SERVER_ERROR));
+    }
+
+    public void testOpenCategorizationJobAnswers409BeforeReadingAnyState() {
+        var snapshot = ExportTestFixtures.snapshot("j", "s1", 1);
+        var existing = new HashSet<>(snapshot.stateDocumentIds());
+        existing.addAll(categorizerIds(1));
+        JobExportPreflight.ExistenceChecker mustNotRun = (ids, l) -> fail("an open categorization job is refused before any read");
+        var e = safeAwaitFailure(
+            ElasticsearchStatusException.class,
+            JobExportPreflight.StateDocs.class,
+            l -> run(ExportTestFixtures.job("j", "s1", true), snapshot, true, mustNotRun, l)
+        );
+        assertThat(e.status(), equalTo(RestStatus.CONFLICT));
+        assertThat(e.getMessage(), containsString("categorizer_state_in_flux"));
+    }
+
+    public void testClosedCategorizationJobExports() {
+        var snapshot = ExportTestFixtures.snapshot("j", "s1", 1);
+        var existing = new HashSet<>(snapshot.stateDocumentIds());
+        existing.addAll(categorizerIds(1));
+        var docs = safeAwait(
+            (ActionListener<JobExportPreflight.StateDocs> l) -> run(ExportTestFixtures.job("j", "s1", true), snapshot, false, checkerWith(existing), l)
+        );
+        assertThat(docs.categorizerStateDocIds(), hasSize(1));
     }
 }

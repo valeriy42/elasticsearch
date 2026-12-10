@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.BiConsumer;
 
 /**
  * Checks that the state documents of a snapshot exist before the first byte is sent. It runs existence queries and never reads state.
@@ -31,20 +32,54 @@ public final class JobExportPreflight {
         void existing(List<String> docIds, ActionListener<Set<String>> listener);
     }
 
+    /**
+     * How an open job retries while the state thread is still indexing the model state of the snapshot that the job config already shows.
+     *
+     * @param backoffMillis wait before each retry, so its length is the retry count
+     * @param scheduler     runs the task after the given number of milliseconds
+     */
+    public record Retry(long[] backoffMillis, BiConsumer<Long, Runnable> scheduler) {}
+
     /** Document IDs to export, in entry order. The categorizer list is empty for a job without categorization. */
     public record StateDocs(List<String> modelStateDocIds, List<String> categorizerStateDocIds) {}
 
     private JobExportPreflight() {}
 
     /**
-     * Fails with 500 and the missing IDs if a model state document is gone, and with 409 if a categorization job has no categorizer state.
+     * Fails with 409 for an open categorization job, because its categorizer state can belong to a later persist than the snapshot. A model
+     * state document that is missing fails with 500 for a closed job. An open job retries and then fails with 409, because its state thread
+     * can lag behind the job config. A categorization job without categorizer state fails with 409.
      */
-    public static void run(Job job, ModelSnapshot snapshot, ExistenceChecker checker, ActionListener<StateDocs> listener) {
+    public static void run(
+        Job job,
+        ModelSnapshot snapshot,
+        boolean jobOpen,
+        ExistenceChecker checker,
+        Retry retry,
+        int attempt,
+        ActionListener<StateDocs> listener
+    ) {
+        if (jobOpen && job.getAnalysisConfig().getCategorizationFieldName() != null) {
+            listener.onFailure(
+                new ElasticsearchStatusException(
+                    "categorizer_state_in_flux: job [{}] is open and uses categorization. Close the job and export again.",
+                    RestStatus.CONFLICT,
+                    job.getId()
+                )
+            );
+            return;
+        }
         List<String> modelIds = snapshot.stateDocumentIds();
         checker.existing(modelIds, listener.delegateFailureAndWrap((l, existing) -> {
             List<String> missing = modelIds.stream().filter(id -> existing.contains(id) == false).toList();
             if (missing.isEmpty() == false) {
-                l.onFailure(missingModelState(job, snapshot, missing));
+                if (jobOpen == false) {
+                    l.onFailure(missingModelState(job, snapshot, missing, RestStatus.INTERNAL_SERVER_ERROR));
+                } else if (attempt >= retry.backoffMillis().length) {
+                    l.onFailure(missingModelState(job, snapshot, missing, RestStatus.CONFLICT));
+                } else {
+                    retry.scheduler().accept(retry.backoffMillis()[attempt], () -> run(job, snapshot, true, checker, retry, attempt + 1, l));
+                }
                 return;
             }
             if (job.getAnalysisConfig().getCategorizationFieldName() == null) {
@@ -96,12 +131,13 @@ public final class JobExportPreflight {
         }));
     }
 
-    private static ElasticsearchStatusException missingModelState(Job job, ModelSnapshot snapshot, List<String> missing) {
+    private static ElasticsearchStatusException missingModelState(Job job, ModelSnapshot snapshot, List<String> missing, RestStatus status) {
         List<String> ids = missing.stream().limit(MAX_REPORTED_MISSING_IDS).toList();
         String more = missing.size() > ids.size() ? String.format(Locale.ROOT, " and %d more", missing.size() - ids.size()) : "";
         return new ElasticsearchStatusException(
-            "Snapshot [{}] of job [{}] expects {} model state documents. {} are missing: {}{}.",
-            RestStatus.INTERNAL_SERVER_ERROR,
+            (status == RestStatus.CONFLICT ? "model_state_in_flux: " : "")
+                + "Snapshot [{}] of job [{}] expects {} model state documents. {} are missing: {}{}.",
+            status,
             snapshot.getSnapshotId(),
             job.getId(),
             snapshot.getSnapshotDocCount(),
