@@ -138,6 +138,7 @@ import org.elasticsearch.xpack.core.ml.action.GetOverallBucketsAction;
 import org.elasticsearch.xpack.core.ml.action.GetRecordsAction;
 import org.elasticsearch.xpack.core.ml.action.GetTrainedModelsAction;
 import org.elasticsearch.xpack.core.ml.action.GetTrainedModelsStatsAction;
+import org.elasticsearch.xpack.core.ml.action.ImportJobAction;
 import org.elasticsearch.xpack.core.ml.action.InferModelAction;
 import org.elasticsearch.xpack.core.ml.action.InferTrainedModelDeploymentAction;
 import org.elasticsearch.xpack.core.ml.action.IsolateDatafeedAction;
@@ -257,6 +258,7 @@ import org.elasticsearch.xpack.ml.action.job.TransportGetJobsAction;
 import org.elasticsearch.xpack.ml.action.job.TransportGetJobsStatsAction;
 import org.elasticsearch.xpack.ml.action.job.TransportGetOverallBucketsAction;
 import org.elasticsearch.xpack.ml.action.job.TransportGetRecordsAction;
+import org.elasticsearch.xpack.ml.action.job.TransportImportJobAction;
 import org.elasticsearch.xpack.ml.action.job.TransportKillProcessAction;
 import org.elasticsearch.xpack.ml.action.job.TransportOpenJobAction;
 import org.elasticsearch.xpack.ml.action.job.TransportPersistJobAction;
@@ -447,6 +449,7 @@ import org.elasticsearch.xpack.ml.rest.job.RestFlushJobAction;
 import org.elasticsearch.xpack.ml.rest.job.RestForecastJobAction;
 import org.elasticsearch.xpack.ml.rest.job.RestGetJobStatsAction;
 import org.elasticsearch.xpack.ml.rest.job.RestGetJobsAction;
+import org.elasticsearch.xpack.ml.rest.job.RestImportJobAction;
 import org.elasticsearch.xpack.ml.rest.job.RestOpenJobAction;
 import org.elasticsearch.xpack.ml.rest.job.RestPostDataAction;
 import org.elasticsearch.xpack.ml.rest.job.RestPostJobUpdateAction;
@@ -1716,6 +1719,7 @@ public class MachineLearning extends Plugin
             restHandlers.add(new RestDeleteModelSnapshotAction());
             if (JOB_EXPORT_FEATURE_FLAG.isEnabled()) {
                 restHandlers.add(new RestExportJobAction());
+                restHandlers.add(new RestImportJobAction());
             }
             restHandlers.add(new RestForecastJobAction());
             restHandlers.add(new RestDeleteForecastAction());
@@ -1826,6 +1830,7 @@ public class MachineLearning extends Plugin
             actionHandlers.add(new ActionHandler(DeleteModelSnapshotAction.INSTANCE, TransportDeleteModelSnapshotAction.class));
             if (JOB_EXPORT_FEATURE_FLAG.isEnabled()) {
                 actionHandlers.add(new ActionHandler(ExportJobAction.INSTANCE, TransportExportJobAction.class));
+                actionHandlers.add(new ActionHandler(ImportJobAction.INSTANCE, TransportImportJobAction.class));
             }
             actionHandlers.add(new ActionHandler(UpdateProcessAction.INSTANCE, TransportUpdateProcessAction.class));
             actionHandlers.add(new ActionHandler(ForecastJobAction.INSTANCE, TransportForecastJobAction.class));
