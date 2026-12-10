@@ -202,7 +202,8 @@ public class RepositoryBundleTransportTests extends ESTestCase {
             null,
             new BytesArray(small.entries.get(small.name("snapshot.json"))),
             docIds,
-            List.of()
+            List.of(),
+            java.util.Map.of()
         );
         AtomicInteger read = new AtomicInteger();
         JobExportStreamer.StateReader reader = (id, l) -> {
@@ -213,7 +214,7 @@ public class RepositoryBundleTransportTests extends ESTestCase {
             }
         };
         long t0 = System.nanoTime();
-        new JobExportStreamer(plan, new BlobEntrySink(store, at, PURPOSE), reader, l -> l.onResponse("s1")).start();
+        new JobExportStreamer(plan, new BlobEntrySink(store, at, PURPOSE), reader, l -> l.onResponse("s1"), new org.elasticsearch.xpack.ml.job.export.JobExportProbe("src-job", "test")).start();
         long exportNs = System.nanoTime() - t0;
         long exportLive = maxLive[0];
 

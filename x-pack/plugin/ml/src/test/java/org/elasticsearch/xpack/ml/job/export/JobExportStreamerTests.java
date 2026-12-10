@@ -6,6 +6,7 @@
  */
 package org.elasticsearch.xpack.ml.job.export;
 
+import org.elasticsearch.action.ActionListener;
 import org.elasticsearch.common.bytes.BytesArray;
 import org.elasticsearch.common.bytes.BytesReference;
 import org.elasticsearch.common.hash.MessageDigests;
