@@ -47,5 +47,6 @@ module org.elasticsearch.ml {
     exports org.elasticsearch.xpack.ml.action.calendar;
     exports org.elasticsearch.xpack.ml.action.job;
     exports org.elasticsearch.xpack.ml.action.snapshot;
+    exports org.elasticsearch.xpack.ml.job.portable to org.elasticsearch.server;
 
 }

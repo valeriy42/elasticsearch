@@ -1720,6 +1720,7 @@ public class MachineLearning extends Plugin
             if (JOB_EXPORT_FEATURE_FLAG.isEnabled()) {
                 restHandlers.add(new RestExportJobAction());
                 restHandlers.add(new RestImportJobAction());
+                restHandlers.add(new org.elasticsearch.xpack.ml.job.portable.PortableProbeAction.Rest());
             }
             restHandlers.add(new RestForecastJobAction());
             restHandlers.add(new RestDeleteForecastAction());
@@ -1831,6 +1832,12 @@ public class MachineLearning extends Plugin
             if (JOB_EXPORT_FEATURE_FLAG.isEnabled()) {
                 actionHandlers.add(new ActionHandler(ExportJobAction.INSTANCE, TransportExportJobAction.class));
                 actionHandlers.add(new ActionHandler(ImportJobAction.INSTANCE, TransportImportJobAction.class));
+                actionHandlers.add(
+                    new ActionHandler(
+                        org.elasticsearch.xpack.ml.job.portable.PortableProbeAction.INSTANCE,
+                        org.elasticsearch.xpack.ml.job.portable.PortableProbeAction.Transport.class
+                    )
+                );
             }
             actionHandlers.add(new ActionHandler(UpdateProcessAction.INSTANCE, TransportUpdateProcessAction.class));
             actionHandlers.add(new ActionHandler(ForecastJobAction.INSTANCE, TransportForecastJobAction.class));
