@@ -10,6 +10,8 @@ import org.elasticsearch.ElasticsearchException;
 import org.elasticsearch.ResourceNotFoundException;
 import org.elasticsearch.action.DocWriteResponse;
 import org.elasticsearch.action.admin.indices.refresh.RefreshRequest;
+import org.elasticsearch.action.bulk.BulkRequest;
+import org.elasticsearch.action.bulk.BulkResponse;
 import org.elasticsearch.action.index.IndexRequest;
 import org.elasticsearch.action.search.SearchRequest;
 import org.elasticsearch.action.support.IndicesOptions;
@@ -35,17 +37,20 @@ import org.elasticsearch.xpack.core.ml.action.GetDatafeedsAction;
 import org.elasticsearch.xpack.core.ml.action.GetFiltersAction;
 import org.elasticsearch.xpack.core.ml.action.GetJobsAction;
 import org.elasticsearch.xpack.core.ml.action.PutDatafeedAction;
+import org.elasticsearch.xpack.core.ml.action.PutFilterAction;
 import org.elasticsearch.xpack.core.ml.action.PutJobAction;
 import org.elasticsearch.xpack.core.ml.action.RevertModelSnapshotAction;
 import org.elasticsearch.xpack.core.ml.action.UpdateJobAction;
 import org.elasticsearch.xpack.core.ml.job.config.Job;
 import org.elasticsearch.xpack.core.ml.job.persistence.AnomalyDetectorsIndex;
+import org.elasticsearch.xpack.core.ml.job.results.CategoryDefinition;
 import org.elasticsearch.xpack.ml.job.export.JobExportManifest;
 import org.elasticsearch.xpack.ml.process.MlControllerHolder;
 
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.elasticsearch.xpack.core.ClientHelper.ML_ORIGIN;
 import static org.elasticsearch.xpack.core.ClientHelper.executeAsyncWithOrigin;
@@ -107,18 +112,29 @@ public final class ClientImportTarget implements JobImporter.Target {
     }
 
     @Override
-    public List<String> missingFilters(List<String> filterIds) {
-        List<String> missing = new ArrayList<>();
-        for (String id : filterIds) {
-            try {
-                if (client.execute(GetFiltersAction.INSTANCE, new GetFiltersAction.Request(id)).actionGet().getFilters().count() == 0) {
-                    missing.add(id);
-                }
-            } catch (ResourceNotFoundException e) {
-                missing.add(id);
-            }
+    public Set<String> filterItems(String filterId) {
+        try {
+            var filters = client.execute(GetFiltersAction.INSTANCE, new GetFiltersAction.Request(filterId)).actionGet().getFilters();
+            return filters.count() == 0 ? null : filters.results().get(0).getItems();
+        } catch (ResourceNotFoundException e) {
+            return null;
         }
-        return missing;
+    }
+
+    // A filter that already exists answers 400, so the existence is checked again after a failure.
+    @Override
+    public boolean putFilter(String filterId, BytesReference config) {
+        try (XContentParser parser = parser(config)) {
+            client.execute(PutFilterAction.INSTANCE, PutFilterAction.Request.parseRequest(filterId, parser)).actionGet();
+            return true;
+        } catch (IOException e) {
+            throw new ImportFailure("job_config_valid", RestStatus.BAD_REQUEST, "the filter [" + filterId + "] cannot be read.", e);
+        } catch (ElasticsearchException e) {
+            if (filterItems(filterId) != null) {
+                return false;
+            }
+            throw e;
+        }
     }
 
     @Override
@@ -174,6 +190,23 @@ public final class ClientImportTarget implements JobImporter.Target {
     @Override
     public void writeSnapshot(String jobId, String docId, BytesReference source) {
         index(AnomalyDetectorsIndex.resultsWriteAlias(jobId), docId, source, true);
+    }
+
+    @Override
+    public void writeCategoryDefinitions(String jobId, List<Map<String, Object>> definitions) {
+        BulkRequest bulk = new BulkRequest(AnomalyDetectorsIndex.resultsWriteAlias(jobId));
+        for (Map<String, Object> definition : definitions) {
+            bulk.add(
+                new IndexRequest().id(jobId + "_" + CategoryDefinition.TYPE + "_" + ((Number) definition.get("category_id")).longValue())
+                    .source(definition, XContentType.JSON)
+            );
+        }
+        bulk.setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
+        PlainActionFuture<BulkResponse> done = new PlainActionFuture<>();
+        executeAsyncWithOrigin(client.threadPool().getThreadContext(), ML_ORIGIN, bulk, done, client::bulk);
+        if (done.actionGet().hasFailures()) {
+            throw new IllegalStateException("category definitions were not written. " + done.actionGet().buildFailureMessage());
+        }
     }
 
     @Override

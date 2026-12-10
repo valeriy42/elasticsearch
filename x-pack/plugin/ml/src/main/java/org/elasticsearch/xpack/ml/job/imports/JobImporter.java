@@ -46,8 +46,12 @@ public final class JobImporter {
 
         boolean datafeedExists(String datafeedId);
 
-        /** The IDs of the filter lists that do not exist. */
-        List<String> missingFilters(List<String> filterIds);
+        /** The items of the filter, or null if it does not exist. */
+        @Nullable
+        Set<String> filterItems(String filterId);
+
+        /** Creates the filter. Returns false if a filter with this ID exists, which can happen when a parallel import won. */
+        boolean putFilter(String filterId, BytesReference config);
 
         boolean isRemoteClusterRegistered(String alias);
 
@@ -59,6 +63,9 @@ public final class JobImporter {
         void ensureStateIndexAndAlias();
 
         void writeSnapshot(String jobId, String docId, BytesReference source);
+
+        /** Indexes category definitions with the ID {@code <job>_category_definition_<category_id>}. The write is refreshed. */
+        void writeCategoryDefinitions(String jobId, List<Map<String, Object>> definitions);
 
         /** Writes one state document. {@code refresh} makes this and all earlier writes visible. */
         void writeState(String docId, BytesReference source, boolean refresh);
@@ -136,19 +143,17 @@ public final class JobImporter {
             if (targetFeedId != null && target.datafeedExists(targetFeedId)) {
                 throw new ImportFailure("datafeed_exists", RestStatus.CONFLICT, "a datafeed with the ID [" + targetFeedId + "] exists.");
             }
-            List<String> missingFilters = target.missingFilters(manifest.job().filterIds());
-            if (missingFilters.isEmpty() == false) {
-                throw new ImportFailure(
-                    "filters_exist",
-                    RestStatus.BAD_REQUEST,
-                    "the filter lists " + missingFilters + " do not exist. Create them before the import."
-                );
-            }
 
             expected = new ArrayList<>(manifest.entryNames());
             expected.add(CHECKSUMS);
             List<Warning> warnings = new ArrayList<>(ImportChecks.platformWarnings(manifest.source(), local));
             warnings.addAll(ImportChecks.remoteAliasWarnings(manifest.job().remoteClusters(), target::isRemoteClusterRegistered));
+            if (manifest.job().snapshotId() == null) {
+                warnings.add(ImportChecks.noLearnedState());
+            }
+            if (manifest.job().calendarIds().isEmpty() == false) {
+                warnings.add(ImportChecks.calendarsNotMoved(manifest.job().calendarIds()));
+            }
 
             BundleReader.Entry jobEntry = expect();
             Map<String, Object> jobConfig = ImportRewrite.toMap(jobEntry.content(), jobEntry.name());
@@ -191,6 +196,12 @@ public final class JobImporter {
                 target.putDatafeed(targetFeedId, ImportRewrite.toJson(ImportRewrite.datafeedConfig(feed, targetFeedId, targetJobId)));
                 createdDatafeedId = targetFeedId;
             }
+            importFilters(manifest, warnings);
+            if (snapshotId == null) {
+                verifyChecksums();
+                target.setCustomSettings(targetJobId, completeMarker(jobConfig, manifest));
+                return response(manifest, targetJobId, targetFeedId, target.currentJob(targetJobId), warnings);
+            }
             target.ensureStateIndexAndAlias();
 
             BundleReader.Entry snapshotEntry = expect();
@@ -221,12 +232,12 @@ public final class JobImporter {
                 target.writeState(docId, new BytesArray(state.content()), i == stateEntries.size() - 1);
             }
 
-            BundleReader.Entry trailer = expect();
-            ImportChecks.checksums(trailer.content(), checksums);
-            if (reader.next() != null) {
-                throw new ImportFailure("unexpected_entry", RestStatus.BAD_REQUEST, "the bundle has entries after checksums.json.");
+            for (int i = 0; i < manifest.job().categoryChunks(); i++) {
+                BundleReader.Entry chunk = expect();
+                target.writeCategoryDefinitions(targetJobId, ImportRewrite.categoryDefinitions(chunk.content(), chunk.name(), targetJobId));
             }
-            reader.drain();
+
+            verifyChecksums();
 
             String revertedTo;
             try {
@@ -242,16 +253,46 @@ public final class JobImporter {
                     "after the revert the job has the snapshot [" + job.modelSnapshotId() + "]. Expected [" + snapshotId + "]."
                 );
             }
-            target.setCustomSettings(
-                targetJobId,
-                ImportRewrite.toJson(
-                    Map.of(
-                        "custom_settings",
-                        ImportRewrite.customSettingsWithMarker(jobConfig.get("custom_settings"), "complete", manifest)
-                    )
-                )
-            );
+            target.setCustomSettings(targetJobId, completeMarker(jobConfig, manifest));
             return response(manifest, targetJobId, targetFeedId, job, warnings);
+        }
+
+        private void verifyChecksums() throws IOException {
+            BundleReader.Entry trailer = expect();
+            ImportChecks.checksums(trailer.content(), checksums);
+            if (reader.next() != null) {
+                throw new ImportFailure("unexpected_entry", RestStatus.BAD_REQUEST, "the bundle has entries after checksums.json.");
+            }
+            reader.drain();
+        }
+
+        private BytesReference completeMarker(Map<String, Object> jobConfig, ImportManifest manifest) throws IOException {
+            return ImportRewrite.toJson(
+                Map.of("custom_settings", ImportRewrite.customSettingsWithMarker(jobConfig.get("custom_settings"), "complete", manifest))
+            );
+        }
+
+        /**
+         * Creates the filters that do not exist. A filter that exists keeps its items. A job can open only when its filters exist
+         * (put job accepts a missing filter, open answers 404).
+         */
+        private void importFilters(ImportManifest manifest, List<Warning> warnings) {
+            for (String filterId : manifest.job().filterIds()) {
+                BundleReader.Entry entry = expect();
+                Set<String> bundleItems = ImportRewrite.filterItems(ImportRewrite.toMap(entry.content(), entry.name()));
+                Set<String> targetItems = target.filterItems(filterId);
+                if (targetItems == null && target.putFilter(filterId, new BytesArray(entry.content()))) {
+                    continue;
+                }
+                Warning differs = ImportChecks.filterContentDiffers(
+                    filterId,
+                    bundleItems,
+                    targetItems != null ? targetItems : target.filterItems(filterId)
+                );
+                if (differs != null) {
+                    warnings.add(differs);
+                }
+            }
         }
 
         /** The next entry must be the next name the manifest lists. */
@@ -301,6 +342,7 @@ public final class JobImporter {
                 targetJobId,
                 targetFeedId,
                 manifest.job().snapshotId(),
+                manifest.job().snapshotId() != null,
                 job.groups(),
                 resumeFrom,
                 staleness,

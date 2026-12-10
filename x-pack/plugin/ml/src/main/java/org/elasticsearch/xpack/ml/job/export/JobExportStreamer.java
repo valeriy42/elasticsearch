@@ -45,23 +45,32 @@ public final class JobExportStreamer {
         void currentSnapshotId(ActionListener<String> listener);
     }
 
+    /** Returns the next chunk of category definitions, or null when there are no more. */
+    public interface CategoryReader {
+        void next(ActionListener<BytesReference> listener);
+    }
+
     /**
      * Everything the streamer writes before and between state documents.
      *
-     * @param job       {@code job.json} content
-     * @param datafeed  {@code datafeed.json} content, or null if the job has no datafeed
-     * @param snapshot  {@code snapshot.json} content
+     * @param snapshotId null for a job with no snapshot (configuration only, no snapshot, state or category entries)
+     * @param job        {@code job.json} content
+     * @param datafeed   {@code datafeed.json} content, or null if the job has no datafeed
+     * @param filters    filter ID to {@code filters/<filter_id>.json} content
+     * @param snapshot   {@code snapshot.json} content, null if {@code snapshotId} is null
      */
     public record Plan(
         String jobId,
-        String snapshotId,
+        @Nullable String snapshotId,
         boolean usesCategorization,
         BytesReference manifest,
         BytesReference job,
         @Nullable BytesReference datafeed,
-        BytesReference snapshot,
+        Map<String, BytesReference> filters,
+        @Nullable BytesReference snapshot,
         List<String> modelStateDocIds,
-        List<String> categorizerStateDocIds
+        List<String> categorizerStateDocIds,
+        int categoryChunks
     ) {}
 
     private record StateEntry(String docId, String entryName) {}
@@ -70,22 +79,37 @@ public final class JobExportStreamer {
     private final ZipEntrySink sink;
     private final StateReader stateReader;
     private final SnapshotIdReader snapshotIdReader;
+    private final CategoryReader categoryReader;
+    private int categoryChunksWritten;
     private final Iterator<StateEntry> stateEntries;
     private final Map<String, String> checksums = Collections.synchronizedMap(new LinkedHashMap<>());
     private final Map<String, BytesReference> staticContent = new LinkedHashMap<>();
     private final Iterator<Map.Entry<String, BytesReference>> staticEntries;
 
-    public JobExportStreamer(Plan plan, ZipEntrySink sink, StateReader stateReader, SnapshotIdReader snapshotIdReader) {
+    public JobExportStreamer(
+        Plan plan,
+        ZipEntrySink sink,
+        StateReader stateReader,
+        SnapshotIdReader snapshotIdReader,
+        CategoryReader categoryReader
+    ) {
         this.plan = Objects.requireNonNull(plan);
         this.sink = Objects.requireNonNull(sink);
         this.stateReader = Objects.requireNonNull(stateReader);
         this.snapshotIdReader = Objects.requireNonNull(snapshotIdReader);
+        this.categoryReader = Objects.requireNonNull(categoryReader);
         staticContent.put(JobExportManifest.MANIFEST_ENTRY, plan.manifest());
         staticContent.put(JobExportManifest.jobEntry(plan.jobId(), "job.json"), plan.job());
         if (plan.datafeed() != null) {
             staticContent.put(JobExportManifest.jobEntry(plan.jobId(), "datafeed.json"), plan.datafeed());
         }
-        staticContent.put(JobExportManifest.jobEntry(plan.jobId(), "snapshot.json"), plan.snapshot());
+        plan.filters()
+            .forEach(
+                (id, content) -> staticContent.put(JobExportManifest.jobEntry(plan.jobId(), JobExportManifest.filterEntry(id)), content)
+            );
+        if (plan.snapshot() != null) {
+            staticContent.put(JobExportManifest.jobEntry(plan.jobId(), "snapshot.json"), plan.snapshot());
+        }
         List<StateEntry> states = new ArrayList<>();
         for (int i = 0; i < plan.modelStateDocIds().size(); i++) {
             String entry = JobExportManifest.jobEntry(plan.jobId(), JobExportManifest.modelStateEntry(i + 1));
@@ -116,13 +140,22 @@ public final class JobExportStreamer {
                     write(entry.entryName(), content, this::next);
                 }
             }, e -> truncate("state document [" + entry.docId() + "] could not be read: " + e.getMessage())));
+        } else if (categoryChunksWritten < plan.categoryChunks()) {
+            categoryReader.next(ActionListener.wrap(chunk -> {
+                if (chunk == null) {
+                    truncate("category definition chunk [" + (categoryChunksWritten + 1) + "] has no definitions");
+                } else {
+                    String entry = JobExportManifest.jobEntry(plan.jobId(), JobExportManifest.categoryEntry(++categoryChunksWritten));
+                    write(entry, chunk, this::next);
+                }
+            }, e -> truncate("category definitions could not be read: " + e.getMessage())));
         } else {
             finish();
         }
     }
 
     private void finish() {
-        if (plan.usesCategorization() == false) {
+        if (plan.usesCategorization() == false || plan.snapshotId() == null) {
             writeChecksumsAndClose();
             return;
         }

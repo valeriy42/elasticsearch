@@ -74,15 +74,28 @@ public final class JobExportManifest {
         return "state/categorizer/" + docNum + ".json";
     }
 
+    /** Path of a filter entry relative to {@code jobs/<job_id>/}. */
+    public static String filterEntry(String filterId) {
+        return "filters/" + filterId + ".json";
+    }
+
+    /** Path of a category definition chunk relative to {@code jobs/<job_id>/}. The number is 1-based. */
+    public static String categoryEntry(int chunkNum) {
+        return "categories/" + chunkNum + ".json";
+    }
+
     public static BytesReference build(
         Instant exportTime,
         Source source,
         Job job,
         JobState jobState,
-        ModelSnapshot snapshot,
+        @Nullable ModelSnapshot snapshot,
         @Nullable DatafeedConfig datafeed,
         List<String> modelStateDocIds,
-        List<String> categorizerStateDocIds
+        List<String> categorizerStateDocIds,
+        int categoryDefinitionCount,
+        int categoryChunks,
+        List<String> calendarIds
     ) throws IOException {
         try (XContentBuilder builder = JsonXContent.contentBuilder()) {
             builder.startObject();
@@ -100,15 +113,20 @@ public final class JobExportManifest {
             builder.startObject();
             builder.field("job_id", job.getId());
             builder.field("job_state", jobState.toString());
-            builder.field("snapshot_id", snapshot.getSnapshotId());
-            builder.field("snapshot_timestamp", toIso(snapshot.getTimestamp()));
-            if (snapshot.getLatestRecordTimeStamp() != null) {
-                builder.field("latest_record_time_stamp", toIso(snapshot.getLatestRecordTimeStamp()));
+            builder.field("snapshot_id", snapshot == null ? null : snapshot.getSnapshotId());
+            builder.field("learned_state", snapshot != null);
+            if (snapshot != null) {
+                builder.field("snapshot_timestamp", toIso(snapshot.getTimestamp()));
+                if (snapshot.getLatestRecordTimeStamp() != null) {
+                    builder.field("latest_record_time_stamp", toIso(snapshot.getLatestRecordTimeStamp()));
+                }
+                builder.field("min_version", snapshot.getMinVersion().toString());
             }
-            builder.field("min_version", snapshot.getMinVersion().toString());
             builder.field("snapshot_doc_count", modelStateDocIds.size());
             builder.field("categorizer_state_doc_count", categorizerStateDocIds.size());
             builder.field("filter_ids", new TreeSet<>(job.getAnalysisConfig().extractReferencedFilters()));
+            builder.startObject("categories").field("count", categoryDefinitionCount).field("chunks", categoryChunks).endObject();
+            builder.field("calendar_ids", calendarIds);
             if (datafeed != null) {
                 builder.startObject("datafeed")
                     .field("datafeed_id", datafeed.getId())

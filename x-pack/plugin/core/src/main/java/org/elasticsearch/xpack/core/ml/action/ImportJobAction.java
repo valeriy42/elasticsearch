@@ -78,7 +78,9 @@ public class ImportJobAction extends ActionType<ImportJobAction.Response> {
         private final String jobId;
         @Nullable
         private final String datafeedId;
+        @Nullable
         private final String snapshotId;
+        private final boolean learnedState;
         private final List<String> groups;
         @Nullable
         private final String resumeFrom;
@@ -90,7 +92,8 @@ public class ImportJobAction extends ActionType<ImportJobAction.Response> {
         public Response(
             String jobId,
             @Nullable String datafeedId,
-            String snapshotId,
+            @Nullable String snapshotId,
+            boolean learnedState,
             List<String> groups,
             @Nullable String resumeFrom,
             @Nullable String stalenessWindow,
@@ -100,6 +103,7 @@ public class ImportJobAction extends ActionType<ImportJobAction.Response> {
             this.jobId = jobId;
             this.datafeedId = datafeedId;
             this.snapshotId = snapshotId;
+            this.learnedState = learnedState;
             this.groups = groups;
             this.resumeFrom = resumeFrom;
             this.stalenessWindow = stalenessWindow;
@@ -116,6 +120,11 @@ public class ImportJobAction extends ActionType<ImportJobAction.Response> {
             return datafeedId;
         }
 
+        public boolean hasLearnedState() {
+            return learnedState;
+        }
+
+        @Nullable
         public String getSnapshotId() {
             return snapshotId;
         }
@@ -130,6 +139,7 @@ public class ImportJobAction extends ActionType<ImportJobAction.Response> {
             builder.field("job_id", jobId);
             builder.field("datafeed_id", datafeedId);
             builder.field("snapshot_id", snapshotId);
+            builder.field("learned_state", learnedState);
             builder.field("groups", groups);
             builder.field("resume_from", resumeFrom);
             builder.field("staleness_window", stalenessWindow);

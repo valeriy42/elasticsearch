@@ -6,7 +6,6 @@
  */
 package org.elasticsearch.xpack.ml.job.export;
 
-import org.elasticsearch.ResourceNotFoundException;
 import org.elasticsearch.core.Nullable;
 import org.elasticsearch.xpack.core.ml.job.config.Job;
 
@@ -21,15 +20,13 @@ public final class JobExportSelection {
     private JobExportSelection() {}
 
     /**
-     * @throws ResourceNotFoundException     if no snapshot is requested and the job has none
-     * @throws IllegalArgumentException      if a categorization job is asked for a snapshot that is not its current one
+     * @return the snapshot ID, or null if no snapshot is requested and the job has none (configuration only, decision Q34)
+     * @throws IllegalArgumentException if a categorization job is asked for a snapshot that is not its current one
      */
+    @Nullable
     public static String snapshotIdToExport(Job job, @Nullable String requestedSnapshotId) {
         String currentSnapshotId = job.getModelSnapshotId();
         if (requestedSnapshotId == null) {
-            if (currentSnapshotId == null) {
-                throw new ResourceNotFoundException(String.format(Locale.ROOT, "Job [%s] has no model snapshot to export.", job.getId()));
-            }
             return currentSnapshotId;
         }
         boolean hasCategorization = job.getAnalysisConfig().getCategorizationFieldName() != null;

@@ -68,6 +68,8 @@ public class JobExportStreamerTests extends ESTestCase {
         }
     }
 
+    private static final JobExportStreamer.CategoryReader NO_CATEGORIES = l -> l.onResponse(null);
+
     private static BytesReference bytes(String s) {
         return new BytesArray(s);
     }
@@ -88,9 +90,11 @@ public class JobExportStreamerTests extends ESTestCase {
             bytes("{\"manifest\":1}"),
             bytes("{\"job_id\":\"j\"}"),
             datafeed ? bytes("{\"datafeed_id\":\"df\"}") : null,
+            Map.of(),
             bytes("{\"snapshot_id\":\"s1\"}"),
             model,
-            categorizer
+            categorizer,
+            0
         );
     }
 
@@ -127,7 +131,7 @@ public class JobExportStreamerTests extends ESTestCase {
     public void testEntriesAreWrittenInContractOrderWithChecksumsLast() {
         var plan = plan(true, true, 2, 2);
         var sink = new RecordingSink(true);
-        new JobExportStreamer(plan, sink, readerOf(docsFor(plan)), snapshotId("s1")).start();
+        new JobExportStreamer(plan, sink, readerOf(docsFor(plan)), snapshotId("s1"), NO_CATEGORIES).start();
         assertThat(
             sink.names(),
             contains(
@@ -145,17 +149,75 @@ public class JobExportStreamerTests extends ESTestCase {
         assertThat(sink.closeCount, equalTo(1));
     }
 
+    private static JobExportStreamer.Plan plan(String snapshotId, Map<String, BytesReference> filters, int categoryChunks, int modelDocs) {
+        List<String> model = new ArrayList<>();
+        for (int i = 1; i <= modelDocs; i++) {
+            model.add("j_model_state_s1#" + i);
+        }
+        return new JobExportStreamer.Plan(
+            "j",
+            snapshotId,
+            true,
+            bytes("{\"manifest\":1}"),
+            bytes("{\"job_id\":\"j\"}"),
+            null,
+            filters,
+            snapshotId == null ? null : bytes("{\"snapshot_id\":\"s1\"}"),
+            model,
+            List.of(),
+            categoryChunks
+        );
+    }
+
+    public void testConfigOnlyJobHasNoSnapshotStateOrCategoryEntryAndNeverReadsTheSnapshotId() {
+        var plan = plan(null, Map.of("f1", bytes("{\"items\":[\"a\"]}")), 0, 0);
+        var sink = new RecordingSink(true);
+        JobExportStreamer.SnapshotIdReader mustNotRun = l -> fail("a job with no snapshot has no categorizer state to compare");
+        new JobExportStreamer(plan, sink, readerOf(Map.of()), mustNotRun, NO_CATEGORIES).start();
+        assertThat(sink.names(), contains("manifest.json", "jobs/j/job.json", "jobs/j/filters/f1.json", "checksums.json"));
+        assertThat(sink.closeCount, equalTo(1));
+    }
+
+    public void testFiltersComeBeforeTheSnapshotAndCategoryChunksAfterTheState() {
+        var plan = plan("s1", new java.util.TreeMap<>(Map.of("f1", bytes("{}"), "f2", bytes("{}"))), 2, 1);
+        var sink = new RecordingSink(true);
+        List<String> chunks = new ArrayList<>(List.of("{\"category_id\":1}\n", "{\"category_id\":2}\n"));
+        new JobExportStreamer(plan, sink, readerOf(docsFor(plan)), snapshotId("s1"), l -> l.onResponse(bytes(chunks.remove(0)))).start();
+        assertThat(
+            sink.names(),
+            contains(
+                "manifest.json",
+                "jobs/j/job.json",
+                "jobs/j/filters/f1.json",
+                "jobs/j/filters/f2.json",
+                "jobs/j/snapshot.json",
+                "jobs/j/state/model/1.json",
+                "jobs/j/categories/1.json",
+                "jobs/j/categories/2.json",
+                "checksums.json"
+            )
+        );
+    }
+
+    public void testMissingCategoryChunkEndsTheStreamWithoutChecksums() {
+        var plan = plan("s1", Map.of(), 2, 1);
+        var sink = new RecordingSink(true);
+        new JobExportStreamer(plan, sink, readerOf(docsFor(plan)), snapshotId("s1"), l -> l.onResponse(null)).start();
+        assertThat(sink.names(), not(hasItem("checksums.json")));
+        assertThat(sink.closeCount, equalTo(1));
+    }
+
     public void testDatafeedEntryIsOmittedWithoutDatafeed() {
         var plan = plan(false, false, 1, 0);
         var sink = new RecordingSink(true);
-        new JobExportStreamer(plan, sink, readerOf(docsFor(plan)), snapshotId("s1")).start();
+        new JobExportStreamer(plan, sink, readerOf(docsFor(plan)), snapshotId("s1"), NO_CATEGORIES).start();
         assertThat(sink.names(), not(hasItem("jobs/j/datafeed.json")));
     }
 
     public void testChecksumsCoverEveryOtherEntry() {
         var plan = plan(true, true, 3, 1);
         var sink = new RecordingSink(true);
-        new JobExportStreamer(plan, sink, readerOf(docsFor(plan)), snapshotId("s1")).start();
+        new JobExportStreamer(plan, sink, readerOf(docsFor(plan)), snapshotId("s1"), NO_CATEGORIES).start();
         var checksums = checksumsOf(sink);
         assertThat(
             checksums.keySet(),
@@ -174,7 +236,7 @@ public class JobExportStreamerTests extends ESTestCase {
     public void testStateEntryHoldsTheOriginalSource() {
         var plan = plan(false, false, 1, 0);
         var sink = new RecordingSink(true);
-        new JobExportStreamer(plan, sink, readerOf(docsFor(plan)), snapshotId("s1")).start();
+        new JobExportStreamer(plan, sink, readerOf(docsFor(plan)), snapshotId("s1"), NO_CATEGORIES).start();
         assertThat(sink.entries.get("jobs/j/state/model/1.json").utf8ToString(), equalTo("{\"state\":\"j_model_state_s1#1\"}"));
     }
 
@@ -188,7 +250,7 @@ public class JobExportStreamerTests extends ESTestCase {
             reads.incrementAndGet();
             readerOf(docs).read(id, l);
         };
-        new JobExportStreamer(plan, sink, reader, snapshotId("s1")).start();
+        new JobExportStreamer(plan, sink, reader, snapshotId("s1"), NO_CATEGORIES).start();
         while (sink.held.isEmpty() == false) {
             sink.held.poll().close();
         }
@@ -200,7 +262,7 @@ public class JobExportStreamerTests extends ESTestCase {
     public void testSnapshotChangeDuringCategorizationExportCutsTheStream() {
         var plan = plan(true, false, 1, 1);
         var sink = new RecordingSink(true);
-        new JobExportStreamer(plan, sink, readerOf(docsFor(plan)), snapshotId("s2")).start();
+        new JobExportStreamer(plan, sink, readerOf(docsFor(plan)), snapshotId("s2"), NO_CATEGORIES).start();
         assertThat(sink.names(), not(hasItem("checksums.json")));
         assertThat(sink.names(), hasItem("jobs/j/state/categorizer/1.json"));
         assertThat(sink.closeCount, equalTo(1));
@@ -209,7 +271,7 @@ public class JobExportStreamerTests extends ESTestCase {
     public void testNoCurrentSnapshotAtTheEndAlsoCutsTheStream() {
         var plan = plan(true, false, 1, 1);
         var sink = new RecordingSink(true);
-        new JobExportStreamer(plan, sink, readerOf(docsFor(plan)), snapshotId(null)).start();
+        new JobExportStreamer(plan, sink, readerOf(docsFor(plan)), snapshotId(null), NO_CATEGORIES).start();
         assertThat(sink.names(), not(hasItem("checksums.json")));
     }
 
@@ -217,14 +279,15 @@ public class JobExportStreamerTests extends ESTestCase {
         var plan = plan(false, false, 1, 0);
         var sink = new RecordingSink(true);
         JobExportStreamer.SnapshotIdReader mustNotRun = l -> fail("the snapshot ID must not be read");
-        new JobExportStreamer(plan, sink, readerOf(docsFor(plan)), mustNotRun).start();
+        new JobExportStreamer(plan, sink, readerOf(docsFor(plan)), mustNotRun, NO_CATEGORIES).start();
         assertThat(sink.names(), hasItem("checksums.json"));
     }
 
     public void testSnapshotReadFailureCutsTheStream() {
         var plan = plan(true, false, 1, 1);
         var sink = new RecordingSink(true);
-        new JobExportStreamer(plan, sink, readerOf(docsFor(plan)), l -> l.onFailure(new IllegalStateException("boom"))).start();
+        new JobExportStreamer(plan, sink, readerOf(docsFor(plan)), l -> l.onFailure(new IllegalStateException("boom")), NO_CATEGORIES)
+            .start();
         assertThat(sink.names(), not(hasItem("checksums.json")));
         assertThat(sink.closeCount, equalTo(1));
     }
@@ -234,7 +297,7 @@ public class JobExportStreamerTests extends ESTestCase {
         var docs = docsFor(plan);
         docs.remove("j_model_state_s1#2");
         var sink = new RecordingSink(true);
-        new JobExportStreamer(plan, sink, readerOf(docs), snapshotId("s1")).start();
+        new JobExportStreamer(plan, sink, readerOf(docs), snapshotId("s1"), NO_CATEGORIES).start();
         assertThat(sink.names(), hasItem("jobs/j/state/model/1.json"));
         assertThat(sink.names(), not(hasItem("jobs/j/state/model/2.json")));
         assertThat(sink.names(), not(hasItem("checksums.json")));
@@ -252,7 +315,7 @@ public class JobExportStreamerTests extends ESTestCase {
                 readerOf(docsFor(plan)).read(id, l);
             }
         };
-        new JobExportStreamer(plan, sink, reader, snapshotId("s1")).start();
+        new JobExportStreamer(plan, sink, reader, snapshotId("s1"), NO_CATEGORIES).start();
         assertThat(sink.names(), not(hasItem("checksums.json")));
         assertThat(sink.stateEntries, equalTo(1));
         assertThat(sink.closeCount, equalTo(1));
@@ -263,7 +326,7 @@ public class JobExportStreamerTests extends ESTestCase {
         var sink = new RecordingSink(false);
         var docs = docsFor(plan);
         docs.remove("j_model_state_s1#2");
-        new JobExportStreamer(plan, sink, readerOf(docs), snapshotId("s1")).start();
+        new JobExportStreamer(plan, sink, readerOf(docs), snapshotId("s1"), NO_CATEGORIES).start();
         while (sink.held.isEmpty() == false) {
             sink.held.poll().close();
         }
@@ -278,7 +341,7 @@ public class JobExportStreamerTests extends ESTestCase {
         var pending = new AtomicReference<Runnable>();
         var docs = docsFor(plan);
         JobExportStreamer.StateReader reader = (id, l) -> pending.set(() -> readerOf(docs).read(id, l));
-        new JobExportStreamer(plan, sink, reader, snapshotId("s1")).start();
+        new JobExportStreamer(plan, sink, reader, snapshotId("s1"), NO_CATEGORIES).start();
         assertThat(sink.stateEntries, equalTo(0));
         pending.get().run();
         assertThat(sink.stateEntries, equalTo(1));

@@ -23,6 +23,7 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 
 public class JobExportManifestTests extends ESTestCase {
 
@@ -50,7 +51,10 @@ public class JobExportManifestTests extends ESTestCase {
             snapshot,
             datafeed,
             snapshot.stateDocumentIds(),
-            categorizerIds
+            categorizerIds,
+            0,
+            0,
+            List.of()
         );
         return XContentHelper.convertToMap(bytes, false, XContentType.JSON).v2();
     }
@@ -103,9 +107,59 @@ public class JobExportManifestTests extends ESTestCase {
                 "snapshot_doc_count",
                 "categorizer_state_doc_count",
                 "filter_ids",
+                "learned_state",
+                "categories",
+                "calendar_ids",
                 "entries"
             )
         );
+        assertThat(job.get("learned_state"), equalTo(true));
+        assertThat(job.get("categories"), equalTo(Map.of("count", 0, "chunks", 0)));
+        assertThat((List<String>) job.get("calendar_ids"), empty());
+    }
+
+    @SuppressWarnings("unchecked")
+    public void testJobWithNoSnapshotIsConfigurationOnly() throws IOException {
+        BytesReference bytes = JobExportManifest.build(
+            Instant.parse("2026-12-09T17:00:00Z"),
+            SOURCE,
+            ExportTestFixtures.job("j", null, false),
+            JobState.CLOSED,
+            null,
+            null,
+            List.of(),
+            List.of(),
+            0,
+            0,
+            List.of()
+        );
+        var job = firstJob(XContentHelper.convertToMap(bytes, false, XContentType.JSON).v2());
+        assertThat(job.get("snapshot_id"), nullValue());
+        assertThat(job.get("learned_state"), equalTo(false));
+        assertThat(job.get("snapshot_doc_count"), equalTo(0));
+        assertThat(job, not(hasKey("snapshot_timestamp")));
+        assertThat(job, not(hasKey("min_version")));
+        assertThat(((Map<String, List<?>>) job.get("entries")).get("model_state"), empty());
+    }
+
+    public void testCategoryChunksAndCalendarsAreRecorded() throws IOException {
+        var snapshot = ExportTestFixtures.snapshot("j", "s1", 2);
+        BytesReference bytes = JobExportManifest.build(
+            Instant.parse("2026-12-09T17:00:00Z"),
+            SOURCE,
+            ExportTestFixtures.job("j", "s1", true),
+            JobState.CLOSED,
+            snapshot,
+            null,
+            snapshot.stateDocumentIds(),
+            List.of("j_categorizer_state#1"),
+            2500,
+            3,
+            List.of("holidays")
+        );
+        var job = firstJob(XContentHelper.convertToMap(bytes, false, XContentType.JSON).v2());
+        assertThat(job.get("categories"), equalTo(Map.of("count", 2500, "chunks", 3)));
+        assertThat(job.get("calendar_ids"), equalTo(List.of("holidays")));
     }
 
     @SuppressWarnings("unchecked")

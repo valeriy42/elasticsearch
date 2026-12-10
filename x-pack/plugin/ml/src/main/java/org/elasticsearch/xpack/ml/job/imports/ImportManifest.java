@@ -26,7 +26,7 @@ public record ImportManifest(Instant exportTime, JobExportManifest.Source source
 
     public record JobEntry(
         String jobId,
-        String snapshotId,
+        @Nullable String snapshotId,
         int snapshotDocCount,
         int categorizerStateDocCount,
         @Nullable String latestRecordTimeStamp,
@@ -34,7 +34,9 @@ public record ImportManifest(Instant exportTime, JobExportManifest.Source source
         @Nullable String datafeedId,
         List<String> remoteClusters,
         List<StateEntry> modelState,
-        List<StateEntry> categorizerState
+        List<StateEntry> categorizerState,
+        int categoryChunks,
+        List<String> calendarIds
     ) {}
 
     /** Checks 1 of the import contract: the format version is supported, the manifest is well formed and holds exactly 1 job. */
@@ -77,7 +79,7 @@ public record ImportManifest(Instant exportTime, JobExportManifest.Source source
                 ),
                 new JobEntry(
                     string(job, "job_id"),
-                    string(job, "snapshot_id"),
+                    (String) job.get("snapshot_id"),
                     integer(job, "snapshot_doc_count"),
                     integer(job, "categorizer_state_doc_count"),
                     (String) job.get("latest_record_time_stamp"),
@@ -85,7 +87,9 @@ public record ImportManifest(Instant exportTime, JobExportManifest.Source source
                     datafeed == null ? null : string(datafeed, "datafeed_id"),
                     datafeed == null ? List.of() : strings(datafeed.get("remote_clusters")),
                     stateEntries(entries.get("model_state")),
-                    stateEntries(entries.get("categorizer_state"))
+                    stateEntries(entries.get("categorizer_state")),
+                    job.get("categories") == null ? 0 : integer(map(job.get("categories"), "categories"), "chunks"),
+                    strings(job.get("calendar_ids"))
                 )
             );
         } catch (ClassCastException | NullPointerException | DateTimeParseException e) {
@@ -142,9 +146,15 @@ public record ImportManifest(Instant exportTime, JobExportManifest.Source source
         if (job.datafeedId() != null) {
             names.add(base + "datafeed.json");
         }
-        names.add(base + "snapshot.json");
+        job.filterIds().forEach(id -> names.add(base + JobExportManifest.filterEntry(id)));
+        if (job.snapshotId() != null) {
+            names.add(base + "snapshot.json");
+        }
         job.modelState().forEach(e -> names.add(base + e.entry()));
         job.categorizerState().forEach(e -> names.add(base + e.entry()));
+        for (int i = 1; i <= job.categoryChunks(); i++) {
+            names.add(base + JobExportManifest.categoryEntry(i));
+        }
         return names;
     }
 }

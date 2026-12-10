@@ -8,6 +8,7 @@ package org.elasticsearch.xpack.ml.job.imports;
 
 import org.elasticsearch.common.bytes.BytesArray;
 import org.elasticsearch.common.xcontent.XContentHelper;
+import org.elasticsearch.core.Nullable;
 import org.elasticsearch.rest.RestStatus;
 import org.elasticsearch.xcontent.XContentType;
 import org.elasticsearch.xpack.core.ml.action.ImportJobAction.Warning;
@@ -16,6 +17,7 @@ import org.elasticsearch.xpack.ml.job.export.JobExportManifest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Predicate;
 
@@ -52,6 +54,16 @@ final class ImportChecks {
 
     /** Check 3, the part that needs only the manifest. */
     static void entryCounts(ImportManifest.JobEntry job) {
+        if (job.snapshotId() == null) {
+            if (job.modelState().isEmpty() == false || job.categorizerState().isEmpty() == false || job.categoryChunks() != 0) {
+                throw new ImportFailure(
+                    "entry_counts",
+                    RestStatus.BAD_REQUEST,
+                    "a job with no snapshot must have no state or category entries."
+                );
+            }
+            return;
+        }
         if (job.modelState().isEmpty() || job.modelState().size() != job.snapshotDocCount()) {
             throw new ImportFailure(
                 "entry_counts",
@@ -78,13 +90,48 @@ final class ImportChecks {
 
     /** Check 3, the part that needs the job config. */
     static void categorizerStateRequired(boolean usesCategorization, ImportManifest.JobEntry job) {
-        if (usesCategorization && job.categorizerState().isEmpty()) {
+        if (usesCategorization && job.snapshotId() != null && job.categorizerState().isEmpty()) {
             throw new ImportFailure(
                 "categorizer_state_required",
                 RestStatus.BAD_REQUEST,
                 "the job uses categorization and the bundle has no categorizer state."
             );
         }
+    }
+
+    /** The filter of the bundle has other items than the filter of the same ID on the target. The target filter is kept. */
+    @Nullable
+    static Warning filterContentDiffers(String filterId, Set<String> bundleItems, Set<String> targetItems) {
+        if (bundleItems.equals(targetItems)) {
+            return null;
+        }
+        Set<String> onlyBundle = new TreeSet<>(bundleItems);
+        onlyBundle.removeAll(targetItems);
+        Set<String> onlyTarget = new TreeSet<>(targetItems);
+        onlyTarget.removeAll(bundleItems);
+        return new Warning(
+            "filter_content_differs",
+            "the filter ["
+                + filterId
+                + "] exists on this cluster with other items. It was not changed. The bundle has "
+                + onlyBundle.size()
+                + " items that it lacks and it has "
+                + onlyTarget.size()
+                + " items that the bundle lacks. The job uses the filter of this cluster."
+        );
+    }
+
+    static Warning noLearnedState() {
+        return new Warning("no_learned_state", "the source job had no model snapshot. The imported job starts with no learned state.");
+    }
+
+    static Warning calendarsNotMoved(List<String> calendarIds) {
+        return new Warning(
+            "calendars_not_moved",
+            "the calendars "
+                + calendarIds
+                + " applied to the source job. Calendars are not in the bundle. Create them on this cluster and add the job."
+        );
     }
 
     /** Verifies {@code checksums.json} against the SHA-256 of every entry read before it. */

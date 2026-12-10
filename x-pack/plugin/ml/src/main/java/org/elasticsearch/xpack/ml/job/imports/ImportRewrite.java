@@ -16,8 +16,13 @@ import org.elasticsearch.xcontent.XContentType;
 import org.elasticsearch.xcontent.json.JsonXContent;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * What import rewrites when the target job ID differs from the source job ID. State bodies are never rewritten.
@@ -87,6 +92,26 @@ final class ImportRewrite {
         marker.put("es_version", manifest.source().esVersion());
         out.put("portable_import", marker);
         return out;
+    }
+
+    /** The category definitions of a chunk entry (one {@code _source} per line) with the {@code job_id} of the target. */
+    static List<Map<String, Object>> categoryDefinitions(byte[] lines, String entryName, String targetJobId) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        int from = 0;
+        for (int i = 0; i < lines.length; i++) {
+            if (lines[i] == '\n') {
+                Map<String, Object> definition = new HashMap<>(toMap(Arrays.copyOfRange(lines, from, i), entryName));
+                definition.put("job_id", targetJobId);
+                out.add(definition);
+                from = i + 1;
+            }
+        }
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    static Set<String> filterItems(Map<String, Object> filter) {
+        return filter.get("items") instanceof List<?> items ? new HashSet<>((List<String>) items) : Set.of();
     }
 
     static Map<String, Object> toMap(byte[] json, String entryName) {

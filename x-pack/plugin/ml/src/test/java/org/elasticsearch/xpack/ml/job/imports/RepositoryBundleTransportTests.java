@@ -7,14 +7,12 @@
 
 package org.elasticsearch.xpack.ml.job.imports;
 
-import org.elasticsearch.action.ActionListener;
 import org.elasticsearch.common.blobstore.BlobContainer;
 import org.elasticsearch.common.blobstore.BlobPath;
 import org.elasticsearch.common.blobstore.OperationPurpose;
 import org.elasticsearch.common.blobstore.fs.FsBlobStore;
 import org.elasticsearch.common.blobstore.support.BlobMetadata;
 import org.elasticsearch.common.bytes.BytesArray;
-import org.elasticsearch.common.bytes.BytesReference;
 import org.elasticsearch.test.ESTestCase;
 import org.elasticsearch.xpack.core.ml.action.ImportJobAction;
 import org.elasticsearch.xpack.ml.job.export.BlobEntrySink;
@@ -124,10 +122,7 @@ public class RepositoryBundleTransportTests extends ESTestCase {
         }
         assertThat(complete, contains("a"));
         // The only per-blob fields a listing returns. A retention rule needs the export time from the manifest.
-        assertThat(
-            Arrays.stream(BlobMetadata.class.getRecordComponents()).map(c -> c.getName()).toList(),
-            contains("name", "length")
-        );
+        assertThat(Arrays.stream(BlobMetadata.class.getRecordComponents()).map(c -> c.getName()).toList(), contains("name", "length"));
         children.get("a").delete(PURPOSE);
         assertThat(base.children(PURPOSE).keySet(), contains("b"));
     }
@@ -200,9 +195,11 @@ public class RepositoryBundleTransportTests extends ESTestCase {
             new BytesArray(small.entries.get("manifest.json")),
             new BytesArray(small.entries.get(small.name("job.json"))),
             null,
+            Map.of(),
             new BytesArray(small.entries.get(small.name("snapshot.json"))),
             docIds,
-            List.of()
+            List.of(),
+            0
         );
         AtomicInteger read = new AtomicInteger();
         JobExportStreamer.StateReader reader = (id, l) -> {
@@ -213,7 +210,8 @@ public class RepositoryBundleTransportTests extends ESTestCase {
             }
         };
         long t0 = System.nanoTime();
-        new JobExportStreamer(plan, new BlobEntrySink(store, at, PURPOSE), reader, l -> l.onResponse("s1")).start();
+        new JobExportStreamer(plan, new BlobEntrySink(store, at, PURPOSE), reader, l -> l.onResponse("s1"), l -> l.onResponse(null))
+            .start();
         long exportNs = System.nanoTime() - t0;
         long exportLive = maxLive[0];
 

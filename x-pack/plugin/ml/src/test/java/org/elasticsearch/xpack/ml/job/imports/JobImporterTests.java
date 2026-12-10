@@ -23,11 +23,13 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 
 public class JobImporterTests extends ESTestCase {
 
@@ -39,7 +41,10 @@ public class JobImporterTests extends ESTestCase {
         final Map<String, byte[]> written = new java.util.HashMap<>();
         final Set<String> existingJobs = new HashSet<>();
         final Set<String> existingDatafeeds = new HashSet<>();
-        List<String> missingFilters = List.of();
+        /** The filters of the target cluster, filter ID to items. */
+        final Map<String, Set<String>> filters = new java.util.HashMap<>();
+        boolean loseFilterRace;
+        final List<Map<String, Object>> categoryDefinitions = new ArrayList<>();
         Set<String> registeredRemotes = Set.of("cluster-A");
         JobExportManifest.Source local = new JobExportManifest.Source("uuid-2", "9.7.0", "hash-1", "ml-1", "amd64", "linux");
         RuntimeException putJobFailure;
@@ -69,8 +74,26 @@ public class JobImporterTests extends ESTestCase {
         }
 
         @Override
-        public List<String> missingFilters(List<String> filterIds) {
-            return missingFilters;
+        public Set<String> filterItems(String filterId) {
+            return filters.get(filterId);
+        }
+
+        @Override
+        public boolean putFilter(String filterId, BytesReference config) {
+            if (loseFilterRace) {
+                // A parallel import created the filter with other items between the check and the put.
+                filters.put(filterId, Set.of("c.com"));
+                return false;
+            }
+            calls.add("putFilter:" + filterId);
+            filters.put(filterId, Set.of("a.com", "b.com"));
+            return true;
+        }
+
+        @Override
+        public void writeCategoryDefinitions(String jobId, List<Map<String, Object>> definitions) {
+            calls.add("writeCategoryDefinitions:" + jobId + ":" + definitions.size());
+            categoryDefinitions.addAll(definitions);
         }
 
         @Override
@@ -279,11 +302,83 @@ public class JobImporterTests extends ESTestCase {
         assertThat(target.calls, empty());
     }
 
-    public void testMissingFilterIsRejectedBeforeAnyWrite() {
-        target.missingFilters = List.of("safe_domains");
-        ImportFailure e = fails(new TestBundle(false, false, 1, "hash-1", "amd64", "linux", "[\"safe_domains\"]"), null);
-        assertThat(e.check(), equalTo("filters_exist"));
-        assertThat(e.getMessage().contains("safe_domains"), equalTo(true));
+    public void testMissingFilterIsCreatedFromTheBundleAfterPutJob() throws IOException {
+        ImportJobAction.Response response = run(new TestBundle(false, false, 1, "hash-1", "amd64", "linux", "[\"safe_domains\"]"), null);
+        assertThat(target.calls.subList(0, 2), contains("putJob:src-job", "putFilter:safe_domains"));
+        assertThat(response.getWarnings(), empty());
+    }
+
+    public void testFilterWithTheSameItemsIsNotWrittenAndNotWarned() throws IOException {
+        target.filters.put("safe_domains", Set.of("b.com", "a.com"));
+        ImportJobAction.Response response = run(new TestBundle(false, false, 1, "hash-1", "amd64", "linux", "[\"safe_domains\"]"), null);
+        assertThat(target.calls, not(hasItem("putFilter:safe_domains")));
+        assertThat(response.getWarnings(), empty());
+    }
+
+    public void testFilterWithOtherItemsKeepsTheTargetFilterAndWarns() throws IOException {
+        target.filters.put("safe_domains", Set.of("a.com", "z.com"));
+        ImportJobAction.Response response = run(new TestBundle(false, false, 1, "hash-1", "amd64", "linux", "[\"safe_domains\"]"), null);
+        assertThat(target.calls, not(hasItem("putFilter:safe_domains")));
+        assertThat(target.filters.get("safe_domains"), equalTo(Set.of("a.com", "z.com")));
+        assertThat(response.getWarnings().stream().map(ImportJobAction.Warning::check).toList(), contains("filter_content_differs"));
+        assertThat(response.getWarnings().get(0).message(), containsString("1 items that it lacks and it has 1 items"));
+    }
+
+    public void testFilterCreatedByAParallelImportIsComparedNotFailed() throws IOException {
+        target.loseFilterRace = true;
+        ImportJobAction.Response response = run(new TestBundle(false, false, 1, "hash-1", "amd64", "linux", "[\"safe_domains\"]"), null);
+        assertThat(response.getWarnings().stream().map(ImportJobAction.Warning::check).toList(), contains("filter_content_differs"));
+    }
+
+    public void testCategoryDefinitionsAreWrittenWithTheTargetJobIdBeforeTheChecksums() throws IOException {
+        ImportJobAction.Response response = run(new TestBundle(true, false, 1).withCategoryChunks(2, 3), "copy");
+        assertThat(
+            target.calls.subList(target.calls.size() - 4, target.calls.size()),
+            contains("writeCategoryDefinitions:copy:3", "writeCategoryDefinitions:copy:3", "revert:copy:s1", "setCustomSettings:copy")
+        );
+        assertThat(target.categoryDefinitions.size(), equalTo(6));
+        assertThat(target.categoryDefinitions.stream().map(d -> d.get("job_id")).distinct().toList(), contains("copy"));
+        assertThat(target.categoryDefinitions.get(5).get("category_id"), equalTo(6));
+        assertThat(response.getWarnings().stream().map(ImportJobAction.Warning::check).toList(), contains("job_id_in_free_text"));
+    }
+
+    public void testChangedCategoryChunkFailsTheChecksumAndCleansUp() {
+        TestBundle bundle = new TestBundle(true, false, 1).withCategoryChunks(1, 2);
+        bundle.entries.put("jobs/src-job/categories/1.json", "{\"category_id\":1}\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        // Checksums were written for the original chunk, so the changed chunk must be detected.
+        ImportFailure e = fails(bundle, null);
+        assertThat(e.check(), equalTo("checksums_match"));
+        assertThat(target.calls, hasItem("deleteJob:src-job"));
+    }
+
+    public void testCalendarsOfTheSourceJobAreAWarning() throws IOException {
+        ImportJobAction.Response response = run(new TestBundle(false, false, 1).withCalendars("[\"holidays\",\"maintenance\"]"), null);
+        assertThat(response.getWarnings().stream().map(ImportJobAction.Warning::check).toList(), contains("calendars_not_moved"));
+        assertThat(response.getWarnings().get(0).message(), containsString("holidays"));
+    }
+
+    public void testConfigOnlyJobRunsStepsOneTwoAndSevenWithAWarning() throws IOException {
+        ImportJobAction.Response response = run(TestBundle.configOnly(true), null);
+        assertThat(target.calls, contains("putJob:src-job", "putDatafeed:datafeed-src-job", "setCustomSettings:src-job"));
+        assertThat(response.getSnapshotId(), nullValue());
+        assertThat(response.hasLearnedState(), equalTo(false));
+        assertThat(response.getWarnings().stream().map(ImportJobAction.Warning::check).toList(), contains("no_learned_state"));
+        Map<String, Object> body = json(org.elasticsearch.common.Strings.toString(response));
+        assertThat(body.get("resume_from"), nullValue());
+        assertThat(body.get("staleness_window"), nullValue());
+        assertThat(body.get("learned_state"), equalTo(false));
+    }
+
+    public void testConfigOnlyJobWithStateEntriesIsRejectedBeforeAnyWrite() {
+        TestBundle bundle = TestBundle.configOnly(false);
+        String manifest = new String(bundle.entries.get("manifest.json"), java.nio.charset.StandardCharsets.UTF_8).replace(
+            "\"model_state\":[]",
+            "\"model_state\":[{\"entry\":\"state/model/1.json\",\"doc_id\":\"src-job_model_state_s1#1\"}]"
+        );
+        bundle.entries.put("manifest.json", manifest.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        bundle.withChecksums();
+        ImportFailure e = fails(bundle, null);
+        assertThat(e.check(), equalTo("entry_counts"));
         assertThat(target.calls, empty());
     }
 

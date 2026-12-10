@@ -6,11 +6,11 @@
  */
 package org.elasticsearch.xpack.ml.job.export;
 
-import org.elasticsearch.ResourceNotFoundException;
 import org.elasticsearch.test.ESTestCase;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 
 public class JobExportSelectionTests extends ESTestCase {
 
@@ -19,10 +19,9 @@ public class JobExportSelectionTests extends ESTestCase {
         assertThat(JobExportSelection.snapshotIdToExport(job, null), equalTo("s2"));
     }
 
-    public void testNoCurrentSnapshotIsNotFound() {
+    public void testNoCurrentSnapshotIsConfigurationOnly() {
         var job = ExportTestFixtures.job("j", null, randomBoolean());
-        var e = expectThrows(ResourceNotFoundException.class, () -> JobExportSelection.snapshotIdToExport(job, null));
-        assertThat(e.getMessage(), containsString("no model snapshot"));
+        assertThat(JobExportSelection.snapshotIdToExport(job, null), nullValue());
     }
 
     public void testNamedOlderSnapshotIsAllowedWithoutCategorization() {
