@@ -13,6 +13,7 @@ import org.elasticsearch.common.bytes.BytesReference;
 import org.elasticsearch.core.Nullable;
 import org.elasticsearch.core.TimeValue;
 import org.elasticsearch.rest.RestStatus;
+import org.elasticsearch.tasks.TaskId;
 import org.elasticsearch.xpack.core.ml.action.ImportJobAction;
 import org.elasticsearch.xpack.core.ml.action.ImportJobAction.Warning;
 import org.elasticsearch.xpack.core.ml.job.process.autodetect.state.ModelSnapshot;
@@ -51,8 +52,8 @@ public final class JobImporter {
 
         boolean isRemoteClusterRegistered(String alias);
 
-        /** Creates the job. A rejected config fails with the put job error. */
-        CreatedJob putJob(String jobId, BytesReference config);
+        /** Creates the job. A rejected config fails with the put job error. A non-null {@code lease} is written in the same document. */
+        CreatedJob putJob(String jobId, BytesReference config, @Nullable TaskId lease);
 
         void putDatafeed(String datafeedId, BytesReference config);
 
@@ -68,8 +69,8 @@ public final class JobImporter {
 
         CurrentJob currentJob(String jobId);
 
-        /** Replaces the custom settings of the job. */
-        void setCustomSettings(String jobId, BytesReference customSettingsUpdate);
+        /** Removes the lease from the job. */
+        void removeLease(String jobId);
 
         void deleteDatafeed(String datafeedId);
 
@@ -89,27 +90,34 @@ public final class JobImporter {
     }
 
     public ImportJobAction.Response run(InputStream bundle, @Nullable String targetJobIdParam) throws IOException {
-        return run(new BundleReader(bundle), targetJobIdParam);
+        return run(new BundleReader(bundle), targetJobIdParam, null);
     }
 
     public ImportJobAction.Response run(EntrySource source, @Nullable String targetJobIdParam) throws IOException {
+        return run(source, targetJobIdParam, null);
+    }
+
+    /** {@code lease} is the ID of the task that runs this import. The job is created with it and loses it at the last step. */
+    public ImportJobAction.Response run(EntrySource source, @Nullable String targetJobIdParam, @Nullable TaskId lease) throws IOException {
         try (EntrySource reader = source) {
-            return new Run(reader, targetJobIdParam).execute();
+            return new Run(reader, targetJobIdParam, lease).execute();
         }
     }
 
     private final class Run {
         private final EntrySource reader;
         private final String targetJobIdParam;
+        private final TaskId lease;
         private final Map<String, String> checksums = new LinkedHashMap<>();
         private List<String> expected;
         private int next;
         private String createdJobId;
         private String createdDatafeedId;
 
-        Run(EntrySource reader, @Nullable String targetJobIdParam) {
+        Run(EntrySource reader, @Nullable String targetJobIdParam, @Nullable TaskId lease) {
             this.reader = reader;
             this.targetJobIdParam = targetJobIdParam;
+            this.lease = lease;
         }
 
         ImportJobAction.Response execute() throws IOException {
@@ -155,16 +163,13 @@ public final class JobImporter {
             boolean categorizes = jobConfig.get("analysis_config") instanceof Map<?, ?> ac && ac.get("categorization_field_name") != null;
             ImportChecks.categorizerStateRequired(categorizes, manifest.job());
             warnings.addAll(ImportChecks.freeTextWarnings(jobConfig, sourceJobId, targetJobId));
-            Map<String, Object> inProgress = ImportRewrite.customSettingsWithMarker(
-                jobConfig.get("custom_settings"),
-                "in_progress",
-                manifest
-            );
+            Map<String, Object> provenance = ImportRewrite.customSettingsWithMarker(jobConfig.get("custom_settings"), manifest);
 
             // Check 6. A rejected config passes its error through. Nothing exists yet, so nothing needs cleanup.
             CreatedJob created = target.putJob(
                 targetJobId,
-                ImportRewrite.toJson(ImportRewrite.jobConfig(jobConfig, targetJobId, inProgress))
+                ImportRewrite.toJson(ImportRewrite.jobConfig(jobConfig, targetJobId, provenance)),
+                lease
             );
             createdJobId = targetJobId;
             try {
@@ -242,15 +247,9 @@ public final class JobImporter {
                     "after the revert the job has the snapshot [" + job.modelSnapshotId() + "]. Expected [" + snapshotId + "]."
                 );
             }
-            target.setCustomSettings(
-                targetJobId,
-                ImportRewrite.toJson(
-                    Map.of(
-                        "custom_settings",
-                        ImportRewrite.customSettingsWithMarker(jobConfig.get("custom_settings"), "complete", manifest)
-                    )
-                )
-            );
+            if (lease != null) {
+                target.removeLease(targetJobId);
+            }
             return response(manifest, targetJobId, targetFeedId, job, warnings);
         }
 

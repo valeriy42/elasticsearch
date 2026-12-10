@@ -21,8 +21,10 @@ import org.elasticsearch.cluster.metadata.IndexNameExpressionResolver;
 import org.elasticsearch.cluster.service.ClusterService;
 import org.elasticsearch.common.bytes.BytesReference;
 import org.elasticsearch.common.unit.ByteSizeValue;
+import org.elasticsearch.core.Nullable;
 import org.elasticsearch.core.TimeValue;
 import org.elasticsearch.rest.RestStatus;
+import org.elasticsearch.tasks.TaskId;
 import org.elasticsearch.transport.RemoteClusterService;
 import org.elasticsearch.xcontent.NamedXContentRegistry;
 import org.elasticsearch.xcontent.XContentParser;
@@ -38,7 +40,9 @@ import org.elasticsearch.xpack.core.ml.action.PutDatafeedAction;
 import org.elasticsearch.xpack.core.ml.action.PutJobAction;
 import org.elasticsearch.xpack.core.ml.action.RevertModelSnapshotAction;
 import org.elasticsearch.xpack.core.ml.action.UpdateJobAction;
+import org.elasticsearch.xpack.core.ml.job.config.Blocked;
 import org.elasticsearch.xpack.core.ml.job.config.Job;
+import org.elasticsearch.xpack.core.ml.job.config.JobUpdate;
 import org.elasticsearch.xpack.core.ml.job.persistence.AnomalyDetectorsIndex;
 import org.elasticsearch.xpack.ml.job.export.JobExportManifest;
 import org.elasticsearch.xpack.ml.process.MlControllerHolder;
@@ -57,6 +61,7 @@ import static org.elasticsearch.xpack.core.ClientHelper.executeAsyncWithOrigin;
 public final class ClientImportTarget implements JobImporter.Target {
 
     private final Client client;
+    private final TaskId lease;
     private final ClusterService clusterService;
     private final MlControllerHolder mlControllerHolder;
     private final IndexNameExpressionResolver indexNameExpressionResolver;
@@ -65,6 +70,7 @@ public final class ClientImportTarget implements JobImporter.Target {
 
     public ClientImportTarget(
         Client client,
+        @Nullable TaskId lease,
         ClusterService clusterService,
         MlControllerHolder mlControllerHolder,
         IndexNameExpressionResolver indexNameExpressionResolver,
@@ -72,6 +78,7 @@ public final class ClientImportTarget implements JobImporter.Target {
         RemoteClusterService remoteClusterService
     ) {
         this.client = client;
+        this.lease = lease;
         this.clusterService = clusterService;
         this.mlControllerHolder = mlControllerHolder;
         this.indexNameExpressionResolver = indexNameExpressionResolver;
@@ -127,9 +134,13 @@ public final class ClientImportTarget implements JobImporter.Target {
     }
 
     @Override
-    public JobImporter.CreatedJob putJob(String jobId, BytesReference config) {
+    public JobImporter.CreatedJob putJob(String jobId, BytesReference config, @Nullable TaskId lease) {
         try (XContentParser parser = parser(config)) {
             var request = PutJobAction.Request.parseRequest(jobId, parser, SearchRequest.DEFAULT_INDICES_OPTIONS);
+            if (lease != null) {
+                // The REST parser rejects the internal field. The import is the only caller that sets it, in the same write as the job.
+                request.getJobBuilder().setBlocked(new Blocked(Blocked.Reason.IMPORT, lease));
+            }
             Job job = client.execute(PutJobAction.INSTANCE, request).actionGet().getResponse();
             Long limitMb = job.getAnalysisLimits() == null ? null : job.getAnalysisLimits().getModelMemoryLimit();
             return new JobImporter.CreatedJob(limitMb == null ? null : ByteSizeValue.ofMb(limitMb).getBytes());
@@ -193,6 +204,7 @@ public final class ClientImportTarget implements JobImporter.Target {
     public String revert(String jobId, String snapshotId) {
         var request = new RevertModelSnapshotAction.Request(jobId, snapshotId);
         request.setDeleteInterveningResults(true);
+        request.setImportLease(lease);
         return client.execute(RevertModelSnapshotAction.INSTANCE, request).actionGet().getModel().getSnapshotId();
     }
 
@@ -203,12 +215,11 @@ public final class ClientImportTarget implements JobImporter.Target {
     }
 
     @Override
-    public void setCustomSettings(String jobId, BytesReference customSettingsUpdate) {
-        try (XContentParser parser = parser(customSettingsUpdate)) {
-            client.execute(UpdateJobAction.INSTANCE, UpdateJobAction.Request.parseRequest(jobId, parser)).actionGet();
-        } catch (IOException e) {
-            throw new IllegalStateException(e);
-        }
+    public void removeLease(String jobId) {
+        var update = new JobUpdate.Builder(jobId).setBlocked(Blocked.none()).build();
+        PlainActionFuture<PutJobAction.Response> done = new PlainActionFuture<>();
+        executeAsyncWithOrigin(client, ML_ORIGIN, UpdateJobAction.INSTANCE, UpdateJobAction.Request.internal(jobId, update), done);
+        done.actionGet();
     }
 
     @Override

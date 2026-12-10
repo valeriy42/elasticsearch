@@ -27,7 +27,8 @@ public class Blocked implements ToXContentObject, Writeable {
         NONE,
         DELETE,
         RESET,
-        REVERT;
+        REVERT,
+        IMPORT;
 
         public static Reason fromString(String value) {
             return Reason.valueOf(value.toUpperCase(Locale.ROOT));

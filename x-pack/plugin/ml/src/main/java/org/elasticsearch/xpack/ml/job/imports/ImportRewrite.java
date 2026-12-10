@@ -74,12 +74,11 @@ final class ImportRewrite {
         return out;
     }
 
-    /** The source {@code custom_settings} plus the {@code portable_import} marker (PR-07). */
+    /** The source {@code custom_settings} plus the {@code portable_import} provenance (PR-07, decision Q31). It has no status. */
     @SuppressWarnings("unchecked")
-    static Map<String, Object> customSettingsWithMarker(@Nullable Object sourceCustomSettings, String status, ImportManifest manifest) {
+    static Map<String, Object> customSettingsWithMarker(@Nullable Object sourceCustomSettings, ImportManifest manifest) {
         Map<String, Object> out = sourceCustomSettings instanceof Map<?, ?> m ? new HashMap<>((Map<String, Object>) m) : new HashMap<>();
         Map<String, Object> marker = new HashMap<>();
-        marker.put("status", status);
         marker.put("source_cluster_uuid", manifest.source().clusterUuid());
         marker.put("source_job_id", manifest.job().jobId());
         marker.put("snapshot_id", manifest.job().snapshotId());

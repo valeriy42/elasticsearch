@@ -94,7 +94,8 @@ public class JobImportRestIT extends ESRestTestCase {
         ).get("jobs")).get(0);
         assertThat(job.get("model_snapshot_id"), equalTo(body.get("snapshot_id")));
         Map<String, Object> marker = (Map<String, Object>) ((Map<String, Object>) job.get("custom_settings")).get("portable_import");
-        assertThat(marker.get("status"), equalTo("complete"));
+        assertThat(marker.containsKey("status"), equalTo(false));
+        assertThat(job.get("blocked"), nullValue());
         assertThat(marker.get("source_job_id"), equalTo(source));
 
         Map<String, Object> stats = ((List<Map<String, Object>>) entityAsMap(

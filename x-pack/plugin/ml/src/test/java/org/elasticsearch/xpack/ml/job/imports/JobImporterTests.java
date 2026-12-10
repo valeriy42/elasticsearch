@@ -9,6 +9,7 @@ package org.elasticsearch.xpack.ml.job.imports;
 import org.elasticsearch.common.bytes.BytesReference;
 import org.elasticsearch.common.xcontent.XContentHelper;
 import org.elasticsearch.rest.RestStatus;
+import org.elasticsearch.tasks.TaskId;
 import org.elasticsearch.test.ESTestCase;
 import org.elasticsearch.xcontent.XContentType;
 import org.elasticsearch.xpack.core.ml.action.ImportJobAction;
@@ -49,9 +50,9 @@ public class JobImporterTests extends ESTestCase {
         String currentSnapshot = TestBundle.SNAPSHOT;
         Long modelMemoryLimitBytes = 1L << 30;
         String putJobConfig;
+        TaskId putJobLease;
         String putDatafeedConfig;
         String snapshotDoc;
-        String customSettingsUpdate;
 
         @Override
         public JobExportManifest.Source localSource() {
@@ -79,12 +80,13 @@ public class JobImporterTests extends ESTestCase {
         }
 
         @Override
-        public JobImporter.CreatedJob putJob(String jobId, BytesReference config) {
+        public JobImporter.CreatedJob putJob(String jobId, BytesReference config, TaskId lease) {
             if (putJobFailure != null) {
                 throw putJobFailure;
             }
             calls.add("putJob:" + jobId);
             putJobConfig = config.utf8ToString();
+            putJobLease = lease;
             return new JobImporter.CreatedJob(modelMemoryLimitBytes);
         }
 
@@ -129,9 +131,8 @@ public class JobImporterTests extends ESTestCase {
         }
 
         @Override
-        public void setCustomSettings(String jobId, BytesReference update) {
-            calls.add("setCustomSettings:" + jobId);
-            customSettingsUpdate = update.utf8ToString();
+        public void removeLease(String jobId) {
+            calls.add("removeLease:" + jobId);
         }
 
         @Override
@@ -151,7 +152,7 @@ public class JobImporterTests extends ESTestCase {
     private final FakeTarget target = new FakeTarget();
 
     private ImportJobAction.Response run(TestBundle bundle, String targetJobId) throws IOException {
-        return new JobImporter(target).run(new ByteArrayInputStream(bundle.zip()), targetJobId);
+        return new JobImporter(target).run(new BundleReader(new ByteArrayInputStream(bundle.zip())), targetJobId, LEASE);
     }
 
     private ImportFailure fails(TestBundle bundle, String targetJobId) {
@@ -174,7 +175,7 @@ public class JobImporterTests extends ESTestCase {
                 "writeState:src-job_model_state_s1#1:false",
                 "writeState:src-job_model_state_s1#2:true",
                 "revert:src-job:s1",
-                "setCustomSettings:src-job"
+                "removeLease:src-job"
             )
         );
         assertThat(response.getJobId(), equalTo("src-job"));
@@ -218,7 +219,7 @@ public class JobImporterTests extends ESTestCase {
                 "writeState:copy_model_state_s1#2:false",
                 "writeState:copy_categorizer_state#1:true",
                 "revert:copy:s1",
-                "setCustomSettings:copy"
+                "removeLease:copy"
             )
         );
         Map<String, Object> snapshot = json(target.snapshotDoc);
@@ -236,23 +237,23 @@ public class JobImporterTests extends ESTestCase {
         assertThat(response.getWarnings().stream().map(ImportJobAction.Warning::check).toList(), hasItem("job_id_in_free_text"));
     }
 
-    public void testMarkerIsInProgressAtCreationAndCompleteAtTheEnd() throws IOException {
+    private static final TaskId LEASE = new TaskId("node-1", 7);
+
+    public void testProvenanceHasNoStatusAndTheLeaseIsWrittenWithTheJobAndRemovedLast() throws IOException {
         run(new TestBundle(false, false, 1), null);
         @SuppressWarnings("unchecked")
         Map<String, Object> created = (Map<String, Object>) ((Map<String, Object>) json(target.putJobConfig).get("custom_settings")).get(
             "portable_import"
         );
-        assertThat(created.get("status"), equalTo("in_progress"));
+        assertThat(created.containsKey("status"), equalTo(false));
         assertThat(created.get("source_cluster_uuid"), equalTo("uuid-1"));
         assertThat(created.get("source_job_id"), equalTo("src-job"));
         assertThat(created.get("snapshot_id"), equalTo("s1"));
         assertThat(created.get("export_time"), equalTo("2026-02-02T05:55:00Z"));
         assertThat(created.get("es_version"), equalTo("9.7.0"));
-        @SuppressWarnings("unchecked")
-        Map<String, Object> done = (Map<String, Object>) ((Map<String, Object>) json(target.customSettingsUpdate).get("custom_settings"))
-            .get("portable_import");
-        assertThat(done.get("status"), equalTo("complete"));
-        assertThat(((Map<?, ?>) json(target.customSettingsUpdate).get("custom_settings")).get("owner"), equalTo("me"));
+        assertThat(((Map<?, ?>) json(target.putJobConfig).get("custom_settings")).get("owner"), equalTo("me"));
+        assertThat(target.putJobLease, equalTo(LEASE));
+        assertThat(target.calls.get(target.calls.size() - 1), equalTo("removeLease:src-job"));
     }
 
     public void testExistingJobIsRejectedBeforeAnyWrite() {
@@ -424,7 +425,7 @@ public class JobImporterTests extends ESTestCase {
         target.currentSnapshot = "other";
         ImportFailure e = fails(new TestBundle(false, false, 1), null);
         assertThat(e.check(), equalTo("revert_done"));
-        assertThat(target.calls, not(hasItem("setCustomSettings:src-job")));
+        assertThat(target.calls, not(hasItem("removeLease:src-job")));
         assertThat(target.calls.get(target.calls.size() - 1), equalTo("deleteJob:src-job"));
     }
 

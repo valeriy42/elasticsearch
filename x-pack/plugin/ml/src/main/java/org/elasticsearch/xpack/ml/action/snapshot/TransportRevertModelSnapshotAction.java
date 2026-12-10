@@ -129,6 +129,11 @@ public class TransportRevertModelSnapshotAction extends TransportMasterNodeActio
                     );
                     return;
                 }
+                if (holdsImportLease(job, request)) {
+                    // The import that created the job reverts it while it holds the lease. The lease stays after the revert.
+                    revertSnapshot(jobId, request, false, listener);
+                    return;
+                }
                 isBlocked(job, request, ActionListener.wrap(isBlocked -> {
                     if (isBlocked) {
                         listener.onFailure(
@@ -143,7 +148,7 @@ public class TransportRevertModelSnapshotAction extends TransportMasterNodeActio
                         jobManager.updateJobBlockReason(
                             jobId,
                             new Blocked(Blocked.Reason.REVERT, taskId),
-                            ActionListener.wrap(aBoolean -> revertSnapshot(jobId, request, listener), listener::onFailure)
+                            ActionListener.wrap(aBoolean -> revertSnapshot(jobId, request, true, listener), listener::onFailure)
                         );
                     }
                 }, listener::onFailure));
@@ -193,6 +198,12 @@ public class TransportRevertModelSnapshotAction extends TransportMasterNodeActio
         );
     }
 
+    private static boolean holdsImportLease(Job job, RevertModelSnapshotAction.Request request) {
+        return job.getBlocked().getReason() == Blocked.Reason.IMPORT
+            && job.getBlocked().getTaskId() != null
+            && job.getBlocked().getTaskId().equals(request.getImportLease());
+    }
+
     private void isBlocked(Job job, RevertModelSnapshotAction.Request request, ActionListener<Boolean> listener) {
         if (job.getBlocked().getReason() == Blocked.Reason.NONE) {
             listener.onResponse(false);
@@ -234,20 +245,23 @@ public class TransportRevertModelSnapshotAction extends TransportMasterNodeActio
     private void revertSnapshot(
         String jobId,
         RevertModelSnapshotAction.Request request,
+        boolean unblockAfterwards,
         ActionListener<RevertModelSnapshotAction.Response> listener
     ) {
-        ActionListener<RevertModelSnapshotAction.Response> finalListener = ActionListener.wrap(
-            r -> jobManager.updateJobBlockReason(
-                jobId,
-                Blocked.none(),
-                ActionListener.wrap(aBoolean -> listener.onResponse(r), listener::onFailure)
-            ),
-            e -> jobManager.updateJobBlockReason(
-                jobId,
-                Blocked.none(),
-                ActionListener.wrap(aBoolean -> listener.onFailure(e), listener::onFailure)
-            )
-        );
+        ActionListener<RevertModelSnapshotAction.Response> finalListener = unblockAfterwards == false
+            ? listener
+            : ActionListener.wrap(
+                r -> jobManager.updateJobBlockReason(
+                    jobId,
+                    Blocked.none(),
+                    ActionListener.wrap(aBoolean -> listener.onResponse(r), listener::onFailure)
+                ),
+                e -> jobManager.updateJobBlockReason(
+                    jobId,
+                    Blocked.none(),
+                    ActionListener.wrap(aBoolean -> listener.onFailure(e), listener::onFailure)
+                )
+            );
 
         getModelSnapshot(request, jobResultsProvider, modelSnapshot -> {
             ActionListener<RevertModelSnapshotAction.Response> wrappedListener = finalListener;

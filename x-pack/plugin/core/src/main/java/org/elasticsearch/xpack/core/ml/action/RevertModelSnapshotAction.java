@@ -12,6 +12,8 @@ import org.elasticsearch.action.support.master.AcknowledgedRequest;
 import org.elasticsearch.common.Strings;
 import org.elasticsearch.common.io.stream.StreamInput;
 import org.elasticsearch.common.io.stream.StreamOutput;
+import org.elasticsearch.core.Nullable;
+import org.elasticsearch.tasks.TaskId;
 import org.elasticsearch.xcontent.ObjectParser;
 import org.elasticsearch.xcontent.ParseField;
 import org.elasticsearch.xcontent.ToXContentObject;
@@ -73,6 +75,20 @@ public class RevertModelSnapshotAction extends ActionType<RevertModelSnapshotAct
             snapshotId = in.readString();
             deleteInterveningResults = in.readBoolean();
             force = in.readBoolean();
+            importLease = in.readOptionalWriteable(TaskId::readFromStream);
+        }
+
+        /** The task of the import that holds the {@code import} lease of the job. Only the import sets it. Not gated by a transport version in the POC. */
+        @Nullable
+        private TaskId importLease;
+
+        public void setImportLease(@Nullable TaskId importLease) {
+            this.importLease = importLease;
+        }
+
+        @Nullable
+        public TaskId getImportLease() {
+            return importLease;
         }
 
         public Request(String jobId, String snapshotId) {
@@ -112,6 +128,7 @@ public class RevertModelSnapshotAction extends ActionType<RevertModelSnapshotAct
             out.writeString(snapshotId);
             out.writeBoolean(deleteInterveningResults);
             out.writeBoolean(force);
+            out.writeOptionalWriteable(importLease);
         }
 
         @Override

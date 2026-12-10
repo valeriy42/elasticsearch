@@ -450,6 +450,7 @@ import org.elasticsearch.xpack.ml.rest.job.RestForecastJobAction;
 import org.elasticsearch.xpack.ml.rest.job.RestGetJobStatsAction;
 import org.elasticsearch.xpack.ml.rest.job.RestGetJobsAction;
 import org.elasticsearch.xpack.ml.rest.job.RestImportJobAction;
+import org.elasticsearch.xpack.ml.rest.job.RestImportLeaseSweepAction;
 import org.elasticsearch.xpack.ml.rest.job.RestOpenJobAction;
 import org.elasticsearch.xpack.ml.rest.job.RestPostDataAction;
 import org.elasticsearch.xpack.ml.rest.job.RestPostJobUpdateAction;
@@ -1720,6 +1721,7 @@ public class MachineLearning extends Plugin
             if (JOB_EXPORT_FEATURE_FLAG.isEnabled()) {
                 restHandlers.add(new RestExportJobAction());
                 restHandlers.add(new RestImportJobAction());
+                restHandlers.add(new RestImportLeaseSweepAction(nodesInCluster));
             }
             restHandlers.add(new RestForecastJobAction());
             restHandlers.add(new RestDeleteForecastAction());

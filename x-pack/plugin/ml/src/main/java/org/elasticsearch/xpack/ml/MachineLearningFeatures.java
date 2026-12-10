@@ -17,7 +17,10 @@ public class MachineLearningFeatures implements FeatureSpecification {
     public static final NodeFeature COMPONENTS_RESET_ACTION = new NodeFeature("ml.components.reset");
     public static final NodeFeature ML_INFO_MODEL_PLATFORM_VARIANT = new NodeFeature("ml.info.model_platform_variant");
 
+    /** Every node knows the {@code import} block reason of a job. Gates the job import action during a rolling upgrade. */
+    public static final NodeFeature JOB_IMPORT_BLOCK = new NodeFeature("ml.job.import_block");
+
     public Set<NodeFeature> getFeatures() {
-        return Set.of(COMPONENTS_RESET_ACTION, ML_INFO_MODEL_PLATFORM_VARIANT);
+        return Set.of(COMPONENTS_RESET_ACTION, ML_INFO_MODEL_PLATFORM_VARIANT, JOB_IMPORT_BLOCK);
     }
 }
