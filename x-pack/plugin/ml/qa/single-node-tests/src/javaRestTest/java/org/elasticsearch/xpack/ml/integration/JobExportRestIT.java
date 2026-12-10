@@ -7,15 +7,21 @@
 package org.elasticsearch.xpack.ml.integration;
 
 import org.elasticsearch.client.Request;
+import org.elasticsearch.client.RequestOptions;
 import org.elasticsearch.client.Response;
 import org.elasticsearch.client.ResponseException;
+import org.elasticsearch.client.WarningsHandler;
 import org.elasticsearch.common.Strings;
 import org.elasticsearch.common.hash.MessageDigests;
+import org.elasticsearch.common.settings.Settings;
 import org.elasticsearch.common.xcontent.XContentHelper;
 import org.elasticsearch.test.cluster.ElasticsearchCluster;
 import org.elasticsearch.test.cluster.local.distribution.DistributionType;
 import org.elasticsearch.test.rest.ESRestTestCase;
+import org.elasticsearch.xcontent.XContentBuilder;
 import org.elasticsearch.xcontent.XContentType;
+import org.elasticsearch.xcontent.json.JsonXContent;
+import org.junit.After;
 import org.junit.ClassRule;
 
 import java.io.IOException;
@@ -43,6 +49,24 @@ public class JobExportRestIT extends ESRestTestCase {
     @Override
     protected String getTestRestCluster() {
         return cluster.getHttpAddresses();
+    }
+
+    @Override
+    protected Settings restClientSettings() {
+        // Starting and stopping native processes can pass the 60 second default on a loaded machine.
+        return Settings.builder().put(super.restClientSettings()).put(CLIENT_SOCKET_TIMEOUT, "5m").build();
+    }
+
+    private final List<String> createdJobs = new ArrayList<>();
+
+    @After
+    public void deleteJobs() throws IOException {
+        for (String jobId : createdJobs) {
+            Request delete = new Request("DELETE", "/_ml/anomaly_detectors/" + jobId);
+            delete.addParameter("force", "true");
+            client().performRequest(delete);
+        }
+        createdJobs.clear();
     }
 
     public void testExportOfClosedJobVerifiesAndIsAcceptedByPutJob() throws Exception {
@@ -78,7 +102,10 @@ public class JobExportRestIT extends ESRestTestCase {
         assertThat(jobJson, not(hasKey("model_snapshot_id")));
         jobJson.put("job_id", "export-it-copy");
         Request put = new Request("PUT", "/_ml/anomaly_detectors/export-it-copy");
-        put.setJsonEntity(Strings.toString((b, p) -> b.map(jobJson)));
+        try (XContentBuilder body = JsonXContent.contentBuilder()) {
+            put.setJsonEntity(Strings.toString(body.map(jobJson)));
+        }
+        createdJobs.add("export-it-copy");
         assertThat(client().performRequest(put).getStatusLine().getStatusCode(), equalTo(200));
     }
 
@@ -108,6 +135,7 @@ public class JobExportRestIT extends ESRestTestCase {
     }
 
     private void createJob(String jobId) throws IOException {
+        createdJobs.add(jobId);
         Request request = new Request("PUT", "/_ml/anomaly_detectors/" + jobId);
         request.setJsonEntity("""
             {
@@ -125,6 +153,8 @@ public class JobExportRestIT extends ESRestTestCase {
         }
         Request post = new Request("POST", "/_ml/anomaly_detectors/" + jobId + "/_data");
         post.setJsonEntity(data.toString());
+        // Posting data without a datafeed returns a deprecation warning.
+        post.setOptions(RequestOptions.DEFAULT.toBuilder().setWarningsHandler(WarningsHandler.PERMISSIVE));
         client().performRequest(post);
         client().performRequest(new Request("POST", "/_ml/anomaly_detectors/" + jobId + "/_close"));
     }

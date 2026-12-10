@@ -51,13 +51,10 @@ public final class JobExportStateAccess implements JobExportPreflight.ExistenceC
                 .fetchSource(false)
                 .query(QueryBuilders.idsQuery().addIds(batch.toArray(String[]::new)))
         );
+        // The search layer releases the response when the listener returns, so the listener must not call decRef.
         executeAsyncWithOrigin(client, ML_ORIGIN, TransportSearchAction.TYPE, request, ActionListener.wrap(response -> {
-            try {
-                for (SearchHit hit : response.getHits().getHits()) {
-                    found.add(hit.getId());
-                }
-            } finally {
-                response.decRef();
+            for (SearchHit hit : response.getHits().getHits()) {
+                found.add(hit.getId());
             }
             existingFrom(docIds, from + batch.size(), found, listener);
         }, listener::onFailure));
@@ -69,16 +66,9 @@ public final class JobExportStateAccess implements JobExportPreflight.ExistenceC
             new SearchSourceBuilder().size(1).query(QueryBuilders.idsQuery().addIds(docId))
         );
         executeAsyncWithOrigin(client, ML_ORIGIN, TransportSearchAction.TYPE, request, ActionListener.wrap(response -> {
-            BytesReference source = null;
-            try {
-                SearchHit[] hits = response.getHits().getHits();
-                if (hits.length > 0) {
-                    // The hit is released with the response, so the bytes are copied.
-                    source = new BytesArray(BytesReference.toBytes(hits[0].getSourceRef()));
-                }
-            } finally {
-                response.decRef();
-            }
+            SearchHit[] hits = response.getHits().getHits();
+            // The hit is released with the response, so the bytes are copied before the listener returns.
+            BytesReference source = hits.length == 0 ? null : new BytesArray(BytesReference.toBytes(hits[0].getSourceRef()));
             listener.onResponse(source);
         }, listener::onFailure));
     }
