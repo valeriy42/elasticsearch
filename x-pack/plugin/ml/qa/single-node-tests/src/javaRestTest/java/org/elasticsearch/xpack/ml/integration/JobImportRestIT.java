@@ -149,6 +149,21 @@ public class JobImportRestIT extends ESRestTestCase {
         assertJobDoesNotExist("import-it-cut-copy");
     }
 
+    public void testChecksumFailureAfterTheStateWritesLeavesNoStateDocuments() throws Exception {
+        byte[] bundle = exportedClosedJob("import-it-sum");
+        String zeros = "0".repeat(64);
+        byte[] checksums = new String(entryOf(bundle, "/checksums.json"), StandardCharsets.UTF_8).replaceAll("[0-9a-f]{64}", zeros)
+            .getBytes(StandardCharsets.UTF_8);
+        ResponseException e = expectThrows(
+            ResponseException.class,
+            () -> importBundle(replaceEntry(bundle, "/checksums.json", checksums), "import-it-sum-copy", false)
+        );
+        assertThat(e.getResponse().getStatusLine().getStatusCode(), equalTo(400));
+        assertThat(errorBody(e), containsString("checksums_match"));
+        assertJobDoesNotExist("import-it-sum-copy");
+        assertNoStateDocuments("import-it-sum-copy");
+    }
+
     public void testRemotePrefixIsNotSupported() throws Exception {
         byte[] bundle = exportedClosedJob("import-it-prefix");
         ResponseException e = expectThrows(ResponseException.class, () -> importBundle(bundle, "import-it-prefix-copy", true));
@@ -167,6 +182,18 @@ public class JobImportRestIT extends ESRestTestCase {
         }
         request.setEntity(new ByteArrayEntity(bundle, ContentType.create("application/zip")));
         return client().performRequest(request);
+    }
+
+    private void assertNoStateDocuments(String jobId) throws IOException {
+        client().performRequest(new Request("POST", "/.ml-state-*/_refresh?expand_wildcards=all"));
+        Request search = new Request("GET", "/.ml-state-*/_search?size=1000&_source=false&expand_wildcards=all");
+        List<?> hits = (List<?>) ((Map<?, ?>) entityAsMap(client().performRequest(search)).get("hits")).get("hits");
+        for (Object hit : hits) {
+            assertFalse(
+                "state document of a failed import is left: " + hit,
+                ((Map<?, ?>) hit).get("_id").toString().startsWith(jobId + "_")
+            );
+        }
     }
 
     private void assertJobDoesNotExist(String jobId) {
@@ -214,22 +241,30 @@ public class JobImportRestIT extends ESRestTestCase {
     }
 
     private static byte[] manifestOf(byte[] zip) throws IOException {
+        return entryOf(zip, "/manifest.json");
+    }
+
+    private static byte[] entryOf(byte[] zip, String nameSuffix) throws IOException {
         try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(zip))) {
             for (ZipEntry entry = in.getNextEntry(); entry != null; entry = in.getNextEntry()) {
-                if (entry.getName().endsWith("/manifest.json")) {
+                if (entry.getName().endsWith(nameSuffix)) {
                     return in.readAllBytes();
                 }
             }
         }
-        throw new AssertionError("no manifest in the bundle");
+        throw new AssertionError("no " + nameSuffix + " in the bundle");
     }
 
     private static byte[] replaceManifest(byte[] zip, byte[] manifest) throws IOException {
+        return replaceEntry(zip, "/manifest.json", manifest);
+    }
+
+    private static byte[] replaceEntry(byte[] zip, String nameSuffix, byte[] content) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(zip)); ZipOutputStream result = new ZipOutputStream(out)) {
             for (ZipEntry entry = in.getNextEntry(); entry != null; entry = in.getNextEntry()) {
                 result.putNextEntry(new ZipEntry(entry.getName()));
-                result.write(entry.getName().endsWith("/manifest.json") ? manifest : in.readAllBytes());
+                result.write(entry.getName().endsWith(nameSuffix) ? content : in.readAllBytes());
                 result.closeEntry();
             }
         }

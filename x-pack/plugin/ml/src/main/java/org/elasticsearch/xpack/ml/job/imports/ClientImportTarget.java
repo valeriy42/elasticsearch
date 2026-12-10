@@ -9,10 +9,13 @@ package org.elasticsearch.xpack.ml.job.imports;
 import org.elasticsearch.ElasticsearchException;
 import org.elasticsearch.ResourceNotFoundException;
 import org.elasticsearch.action.DocWriteResponse;
+import org.elasticsearch.action.admin.indices.refresh.RefreshRequest;
 import org.elasticsearch.action.index.IndexRequest;
 import org.elasticsearch.action.search.SearchRequest;
+import org.elasticsearch.action.support.IndicesOptions;
 import org.elasticsearch.action.support.PlainActionFuture;
 import org.elasticsearch.action.support.WriteRequest;
+import org.elasticsearch.action.support.broadcast.BroadcastResponse;
 import org.elasticsearch.client.internal.Client;
 import org.elasticsearch.cluster.metadata.IndexNameExpressionResolver;
 import org.elasticsearch.cluster.service.ClusterService;
@@ -213,6 +216,12 @@ public final class ClientImportTarget implements JobImporter.Target {
 
     @Override
     public void deleteJob(String jobId) {
+        // Delete job removes state documents with a delete-by-query, which skips documents that are not yet visible to search.
+        var refresh = new RefreshRequest(AnomalyDetectorsIndex.jobStateIndexPatterns());
+        refresh.indicesOptions(IndicesOptions.lenientExpandOpenHidden());
+        PlainActionFuture<BroadcastResponse> refreshed = new PlainActionFuture<>();
+        executeAsyncWithOrigin(client.threadPool().getThreadContext(), ML_ORIGIN, refresh, refreshed, client.admin().indices()::refresh);
+        refreshed.actionGet();
         var request = new DeleteJobAction.Request(jobId);
         request.setForce(true);
         client.execute(DeleteJobAction.INSTANCE, request).actionGet();
