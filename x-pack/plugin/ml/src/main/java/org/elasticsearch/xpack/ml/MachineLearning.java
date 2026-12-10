@@ -1719,6 +1719,7 @@ public class MachineLearning extends Plugin
             restHandlers.add(new RestDeleteModelSnapshotAction());
             if (JOB_EXPORT_FEATURE_FLAG.isEnabled()) {
                 restHandlers.add(new RestExportJobAction());
+                restHandlers.add(new org.elasticsearch.xpack.ml.rest.job.RestPersistJobAction());
                 restHandlers.add(new RestImportJobAction());
             }
             restHandlers.add(new RestForecastJobAction());

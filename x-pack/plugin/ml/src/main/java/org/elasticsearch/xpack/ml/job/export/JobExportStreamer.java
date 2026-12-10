@@ -38,6 +38,18 @@ public final class JobExportStreamer {
     /** The bytes of a state document {@code _source}, or null if the document does not exist. */
     public interface StateReader {
         void read(String docId, ActionListener<BytesReference> listener);
+
+        /** Reads the document and fails if a later write replaced the one at {@code expected}. */
+        default void readAt(String docId, StatePos expected, ActionListener<BytesReference> listener) {
+            read(docId, listener);
+        }
+    }
+
+    /** A categorizer document was replaced by a later persist after the preflight check. */
+    public static final class StateReplacedException extends RuntimeException {
+        public StateReplacedException(String message) {
+            super(message);
+        }
     }
 
     /** Reads the job's current snapshot ID again. Null means the job has none. */
@@ -61,7 +73,8 @@ public final class JobExportStreamer {
         @Nullable BytesReference datafeed,
         BytesReference snapshot,
         List<String> modelStateDocIds,
-        List<String> categorizerStateDocIds
+        List<String> categorizerStateDocIds,
+        Map<String, StatePos> categorizerPositions
     ) {}
 
     private record StateEntry(String docId, String entryName) {}
@@ -74,8 +87,10 @@ public final class JobExportStreamer {
     private final Map<String, String> checksums = Collections.synchronizedMap(new LinkedHashMap<>());
     private final Map<String, BytesReference> staticContent = new LinkedHashMap<>();
     private final Iterator<Map.Entry<String, BytesReference>> staticEntries;
+    private final JobExportProbe probe;
 
-    public JobExportStreamer(Plan plan, ZipEntrySink sink, StateReader stateReader, SnapshotIdReader snapshotIdReader) {
+    public JobExportStreamer(Plan plan, ZipEntrySink sink, StateReader stateReader, SnapshotIdReader snapshotIdReader, JobExportProbe probe) {
+        this.probe = probe;
         this.plan = Objects.requireNonNull(plan);
         this.sink = Objects.requireNonNull(sink);
         this.stateReader = Objects.requireNonNull(stateReader);
@@ -108,16 +123,32 @@ public final class JobExportStreamer {
             Map.Entry<String, BytesReference> entry = staticEntries.next();
             write(entry.getKey(), entry.getValue(), this::next);
         } else if (stateEntries.hasNext()) {
-            StateEntry entry = stateEntries.next();
-            stateReader.read(entry.docId(), ActionListener.wrap(content -> {
-                if (content == null) {
-                    truncate("state document [" + entry.docId() + "] no longer exists");
-                } else {
-                    write(entry.entryName(), content, this::next);
-                }
-            }, e -> truncate("state document [" + entry.docId() + "] could not be read: " + e.getMessage())));
+            readState(stateEntries.next(), true);
         } else {
             finish();
+        }
+    }
+
+    private void readState(StateEntry entry, boolean pinned) {
+        ActionListener<BytesReference> onRead = ActionListener.wrap(content -> {
+            if (content == null) {
+                truncate("state document [" + entry.docId() + "] no longer exists");
+            } else {
+                write(entry.entryName(), content, this::next);
+            }
+        }, e -> {
+            if (e instanceof StateReplacedException && probe.oracle()) {
+                probe.pinViolated(entry.docId());
+                readState(entry, false);
+            } else {
+                truncate("state document [" + entry.docId() + "] could not be read: " + e.getMessage());
+            }
+        });
+        StatePos position = pinned ? plan.categorizerPositions().get(entry.docId()) : null;
+        if (position == null) {
+            stateReader.read(entry.docId(), onRead);
+        } else {
+            stateReader.readAt(entry.docId(), position, onRead);
         }
     }
 
@@ -143,6 +174,7 @@ public final class JobExportStreamer {
             truncate("checksums could not be written: " + e.getMessage());
             return;
         }
+        probe.streamEnd("complete");
         sink.close();
     }
 
@@ -163,6 +195,7 @@ public final class JobExportStreamer {
 
     private void truncate(String reason) {
         logger.warn("Export of job [{}] snapshot [{}] ended without checksums.json because {}", plan.jobId(), plan.snapshotId(), reason);
+        probe.streamEnd("truncated");
         sink.close();
     }
 
