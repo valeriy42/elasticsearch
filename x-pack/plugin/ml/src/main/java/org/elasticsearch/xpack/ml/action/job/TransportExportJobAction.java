@@ -6,8 +6,6 @@
  */
 package org.elasticsearch.xpack.ml.action.job;
 
-import org.apache.lucene.util.Constants;
-import org.elasticsearch.Build;
 import org.elasticsearch.ResourceNotFoundException;
 import org.elasticsearch.action.ActionListener;
 import org.elasticsearch.action.support.ActionFilters;
@@ -46,7 +44,6 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeoutException;
 
 import static org.elasticsearch.xpack.core.ml.utils.ToXContentParams.EXCLUDE_GENERATED;
 
@@ -60,7 +57,7 @@ public class TransportExportJobAction extends HandledTransportAction<ExportJobAc
     private final JobResultsProvider jobResultsProvider;
     private final DatafeedConfigProvider datafeedConfigProvider;
     private final JobExportStateAccess stateAccess;
-    private final String mlCppBuild;
+    private final MlControllerHolder mlControllerHolder;
 
     @Inject
     public TransportExportJobAction(
@@ -79,7 +76,7 @@ public class TransportExportJobAction extends HandledTransportAction<ExportJobAc
         this.jobResultsProvider = jobResultsProvider;
         this.datafeedConfigProvider = datafeedConfigProvider;
         this.stateAccess = new JobExportStateAccess(client);
-        this.mlCppBuild = mlCppBuild(mlControllerHolder);
+        this.mlControllerHolder = mlControllerHolder;
     }
 
     @Override
@@ -125,13 +122,7 @@ public class TransportExportJobAction extends HandledTransportAction<ExportJobAc
     ) throws IOException {
         var state = clusterService.state();
         var jobState = MlTasks.getJobState(job.getId(), PersistentTasksCustomMetadata.get(state.metadata().getDefaultProject()));
-        var source = new JobExportManifest.Source(
-            state.metadata().clusterUUID(),
-            Build.current().version(),
-            mlCppBuild,
-            Constants.OS_ARCH,
-            osName()
-        );
+        var source = JobExportManifest.Source.local(state.metadata().clusterUUID(), mlControllerHolder);
         var plan = new JobExportStreamer.Plan(
             job.getId(),
             snapshot.getSnapshotId(),
@@ -165,18 +156,5 @@ public class TransportExportJobAction extends HandledTransportAction<ExportJobAc
 
     private static BytesReference toJson(ToXContent value) throws IOException {
         return XContentHelper.toXContent(value, XContentType.JSON, EXCLUDE_GENERATED_PARAMS, false);
-    }
-
-    private static String osName() {
-        return Constants.LINUX ? "linux" : Constants.MAC_OS_X ? "macos" : Constants.WINDOWS ? "windows" : Constants.OS_NAME;
-    }
-
-    private static String mlCppBuild(MlControllerHolder holder) {
-        try {
-            Object hash = holder.getMlController().getNativeCodeInfo().get("build_hash");
-            return hash == null ? "unknown" : hash.toString();
-        } catch (TimeoutException e) {
-            return "unknown";
-        }
     }
 }

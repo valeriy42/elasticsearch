@@ -6,6 +6,8 @@
  */
 package org.elasticsearch.xpack.ml.job.export;
 
+import org.apache.lucene.util.Constants;
+import org.elasticsearch.Build;
 import org.elasticsearch.common.bytes.BytesReference;
 import org.elasticsearch.core.Nullable;
 import org.elasticsearch.transport.RemoteClusterAware;
@@ -15,12 +17,14 @@ import org.elasticsearch.xpack.core.ml.datafeed.DatafeedConfig;
 import org.elasticsearch.xpack.core.ml.job.config.Job;
 import org.elasticsearch.xpack.core.ml.job.config.JobState;
 import org.elasticsearch.xpack.core.ml.job.process.autodetect.state.ModelSnapshot;
+import org.elasticsearch.xpack.ml.process.MlControllerHolder;
 
 import java.io.IOException;
 import java.time.Instant;
 import java.util.Date;
 import java.util.List;
 import java.util.TreeSet;
+import java.util.concurrent.TimeoutException;
 
 /** Builds {@code manifest.json}. It holds only values known before the first state document is read. */
 public final class JobExportManifest {
@@ -30,7 +34,29 @@ public final class JobExportManifest {
     public static final String CHECKSUMS_ENTRY = "checksums.json";
 
     /** Where the bundle was made. The architecture and OS describe the node that ran the export. */
-    public record Source(String clusterUuid, String esVersion, String mlCppBuild, String architecture, String os) {}
+    public record Source(String clusterUuid, String esVersion, String esBuildHash, String mlCppBuild, String architecture, String os) {
+
+        /** The values of this node. Import compares them with the values of the bundle. */
+        public static Source local(String clusterUuid, MlControllerHolder mlControllerHolder) {
+            return new Source(
+                clusterUuid,
+                Build.current().version(),
+                Build.current().hash(),
+                mlCppBuild(mlControllerHolder),
+                Constants.OS_ARCH,
+                Constants.LINUX ? "linux" : Constants.MAC_OS_X ? "macos" : Constants.WINDOWS ? "windows" : Constants.OS_NAME
+            );
+        }
+
+        private static String mlCppBuild(MlControllerHolder holder) {
+            try {
+                Object hash = holder.getMlController().getNativeCodeInfo().get("build_hash");
+                return hash == null ? "unknown" : hash.toString();
+            } catch (TimeoutException e) {
+                return "unknown";
+            }
+        }
+    }
 
     private JobExportManifest() {}
 
@@ -65,6 +91,7 @@ public final class JobExportManifest {
             builder.startObject("source")
                 .field("cluster_uuid", source.clusterUuid())
                 .field("es_version", source.esVersion())
+                .field("es_build_hash", source.esBuildHash())
                 .field("ml_cpp_build", source.mlCppBuild())
                 .field("architecture", source.architecture())
                 .field("os", source.os())

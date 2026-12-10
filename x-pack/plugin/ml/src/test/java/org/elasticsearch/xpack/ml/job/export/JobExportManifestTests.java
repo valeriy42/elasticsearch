@@ -29,6 +29,7 @@ public class JobExportManifestTests extends ESTestCase {
     private static final JobExportManifest.Source SOURCE = new JobExportManifest.Source(
         "uuid-1",
         "9.7.0",
+        "abc123def456",
         "c8418adf2a6818",
         "aarch64",
         "linux"
@@ -67,6 +68,8 @@ public class JobExportManifestTests extends ESTestCase {
                     "uuid-1",
                     "es_version",
                     "9.7.0",
+                    "es_build_hash",
+                    "abc123def456",
                     "ml_cpp_build",
                     "c8418adf2a6818",
                     "architecture",
