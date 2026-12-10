@@ -89,13 +89,17 @@ public final class JobImporter {
     }
 
     public ImportJobAction.Response run(InputStream bundle, @Nullable String targetJobIdParam) throws IOException {
-        try (BundleReader reader = new BundleReader(bundle)) {
+        return run(new BundleReader(bundle), targetJobIdParam);
+    }
+
+    public ImportJobAction.Response run(EntrySource source, @Nullable String targetJobIdParam) throws IOException {
+        try (EntrySource reader = source) {
             return new Run(reader, targetJobIdParam).execute();
         }
     }
 
     private final class Run {
-        private final BundleReader reader;
+        private final EntrySource reader;
         private final String targetJobIdParam;
         private final Map<String, String> checksums = new LinkedHashMap<>();
         private List<String> expected;
@@ -103,7 +107,7 @@ public final class JobImporter {
         private String createdJobId;
         private String createdDatafeedId;
 
-        Run(BundleReader reader, @Nullable String targetJobIdParam) {
+        Run(EntrySource reader, @Nullable String targetJobIdParam) {
             this.reader = reader;
             this.targetJobIdParam = targetJobIdParam;
         }

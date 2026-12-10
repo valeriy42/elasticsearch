@@ -32,7 +32,9 @@ import static org.hamcrest.Matchers.not;
 public class JobImporterTests extends ESTestCase {
 
     /** Records the writes in order. Reads are not recorded. */
-    private static final class FakeTarget implements JobImporter.Target {
+    static class FakeTarget implements JobImporter.Target {
+        boolean keepState = true;
+        long stateBytes;
         final List<String> calls = new ArrayList<>();
         final Map<String, byte[]> written = new java.util.HashMap<>();
         final Set<String> existingJobs = new HashSet<>();
@@ -106,7 +108,10 @@ public class JobImporterTests extends ESTestCase {
         @Override
         public void writeState(String docId, BytesReference source, boolean refresh) {
             calls.add("writeState:" + docId + ":" + refresh);
-            written.put(docId, BytesReference.toBytes(source));
+            stateBytes += source.length();
+            if (keepState) {
+                written.put(docId, BytesReference.toBytes(source));
+            }
         }
 
         @Override

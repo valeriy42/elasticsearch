@@ -9,7 +9,6 @@ package org.elasticsearch.xpack.ml.job.imports;
 import org.elasticsearch.core.Nullable;
 import org.elasticsearch.rest.RestStatus;
 
-import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -24,7 +23,7 @@ import java.util.zip.ZipInputStream;
  * Reads the entries of a job bundle one at a time. At most one entry is in memory. The first path segment of every entry name
  * ({@code <job_id>-export/}) is dropped, so names are relative to the bundle root.
  */
-public final class BundleReader implements Closeable {
+public final class BundleReader implements EntrySource {
 
     /** The native code writes documents of at most 16 MiB. */
     public static final int MAX_ENTRY_BYTES = 32 * 1024 * 1024;
@@ -40,6 +39,7 @@ public final class BundleReader implements Closeable {
     }
 
     /** Returns the next entry, or null after the last one. A damaged zip fails with {@code bundle_readable}. */
+    @Override
     @Nullable
     public Entry next() {
         try {
@@ -70,6 +70,7 @@ public final class BundleReader implements Closeable {
     }
 
     /** Reads the rest of the body, so the request stream sees its last chunk. */
+    @Override
     public void drain() throws IOException {
         zip.transferTo(OutputStream.nullOutputStream());
     }
