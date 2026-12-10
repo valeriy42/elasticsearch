@@ -135,6 +135,8 @@ public final class ClientImportTarget implements JobImporter.Target {
             return new JobImporter.CreatedJob(limitMb == null ? null : ByteSizeValue.ofMb(limitMb).getBytes());
         } catch (IOException e) {
             throw new ImportFailure("job_config_valid", RestStatus.BAD_REQUEST, "job.json cannot be read.", e);
+        } catch (IllegalArgumentException e) {
+            throw new ImportFailure("job_config_valid", RestStatus.BAD_REQUEST, "job.json is not valid. " + e.getMessage(), e);
         } catch (ElasticsearchException e) {
             e.addMetadata(ImportFailure.CHECK_METADATA, "job_config_valid");
             throw e;
@@ -148,6 +150,8 @@ public final class ClientImportTarget implements JobImporter.Target {
             client.execute(PutDatafeedAction.INSTANCE, request).actionGet();
         } catch (IOException e) {
             throw new ImportFailure("job_config_valid", RestStatus.BAD_REQUEST, "datafeed.json cannot be read.", e);
+        } catch (IllegalArgumentException e) {
+            throw new ImportFailure("job_config_valid", RestStatus.BAD_REQUEST, "datafeed.json is not valid. " + e.getMessage(), e);
         } catch (ElasticsearchException e) {
             e.addMetadata(ImportFailure.CHECK_METADATA, "job_config_valid");
             throw e;

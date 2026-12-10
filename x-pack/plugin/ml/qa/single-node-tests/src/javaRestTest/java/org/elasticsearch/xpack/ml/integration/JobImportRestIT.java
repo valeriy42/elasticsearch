@@ -149,6 +149,18 @@ public class JobImportRestIT extends ESRestTestCase {
         assertJobDoesNotExist("import-it-cut-copy");
     }
 
+    public void testUnparsableJobConfigNamesTheCheck() throws Exception {
+        byte[] bundle = exportedClosedJob("import-it-config");
+        byte[] job = "{\"analysis_config\":{\"detectors\":[{\"function\":\"mean\",\"no_such_field\":1}]}}".getBytes(StandardCharsets.UTF_8);
+        ResponseException e = expectThrows(
+            ResponseException.class,
+            () -> importBundle(replaceEntry(bundle, "/job.json", job), "import-it-config-copy", false)
+        );
+        assertThat(e.getResponse().getStatusLine().getStatusCode(), equalTo(400));
+        assertThat(errorBody(e), containsString("job_config_valid"));
+        assertJobDoesNotExist("import-it-config-copy");
+    }
+
     public void testChecksumFailureAfterTheStateWritesLeavesNoStateDocuments() throws Exception {
         byte[] bundle = exportedClosedJob("import-it-sum");
         String zeros = "0".repeat(64);
