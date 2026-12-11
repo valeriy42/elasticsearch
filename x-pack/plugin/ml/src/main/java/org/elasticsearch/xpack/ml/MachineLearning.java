@@ -113,6 +113,7 @@ import org.elasticsearch.xpack.core.ml.action.EstimateModelMemoryAction;
 import org.elasticsearch.xpack.core.ml.action.EvaluateDataFrameAction;
 import org.elasticsearch.xpack.core.ml.action.ExplainDataFrameAnalyticsAction;
 import org.elasticsearch.xpack.core.ml.action.ExportJobAction;
+import org.elasticsearch.xpack.core.ml.action.ExportJobsAction;
 import org.elasticsearch.xpack.core.ml.action.FinalizeJobExecutionAction;
 import org.elasticsearch.xpack.core.ml.action.FlushJobAction;
 import org.elasticsearch.xpack.core.ml.action.FlushTrainedModelCacheAction;
@@ -139,6 +140,7 @@ import org.elasticsearch.xpack.core.ml.action.GetRecordsAction;
 import org.elasticsearch.xpack.core.ml.action.GetTrainedModelsAction;
 import org.elasticsearch.xpack.core.ml.action.GetTrainedModelsStatsAction;
 import org.elasticsearch.xpack.core.ml.action.ImportJobAction;
+import org.elasticsearch.xpack.core.ml.action.ImportJobsAction;
 import org.elasticsearch.xpack.core.ml.action.InferModelAction;
 import org.elasticsearch.xpack.core.ml.action.InferTrainedModelDeploymentAction;
 import org.elasticsearch.xpack.core.ml.action.IsolateDatafeedAction;
@@ -248,6 +250,7 @@ import org.elasticsearch.xpack.ml.action.job.TransportDeleteExpiredDataAction;
 import org.elasticsearch.xpack.ml.action.job.TransportDeleteForecastAction;
 import org.elasticsearch.xpack.ml.action.job.TransportDeleteJobAction;
 import org.elasticsearch.xpack.ml.action.job.TransportExportJobAction;
+import org.elasticsearch.xpack.ml.action.job.TransportExportJobsAction;
 import org.elasticsearch.xpack.ml.action.job.TransportFinalizeJobExecutionAction;
 import org.elasticsearch.xpack.ml.action.job.TransportFlushJobAction;
 import org.elasticsearch.xpack.ml.action.job.TransportForecastJobAction;
@@ -259,6 +262,7 @@ import org.elasticsearch.xpack.ml.action.job.TransportGetJobsStatsAction;
 import org.elasticsearch.xpack.ml.action.job.TransportGetOverallBucketsAction;
 import org.elasticsearch.xpack.ml.action.job.TransportGetRecordsAction;
 import org.elasticsearch.xpack.ml.action.job.TransportImportJobAction;
+import org.elasticsearch.xpack.ml.action.job.TransportImportJobsAction;
 import org.elasticsearch.xpack.ml.action.job.TransportKillProcessAction;
 import org.elasticsearch.xpack.ml.action.job.TransportOpenJobAction;
 import org.elasticsearch.xpack.ml.action.job.TransportPersistJobAction;
@@ -444,6 +448,7 @@ import org.elasticsearch.xpack.ml.rest.job.RestCloseJobAction;
 import org.elasticsearch.xpack.ml.rest.job.RestDeleteForecastAction;
 import org.elasticsearch.xpack.ml.rest.job.RestDeleteJobAction;
 import org.elasticsearch.xpack.ml.rest.job.RestEstimateModelMemoryAction;
+import org.elasticsearch.xpack.ml.rest.job.RestBulkJobsActions;
 import org.elasticsearch.xpack.ml.rest.job.RestExportJobAction;
 import org.elasticsearch.xpack.ml.rest.job.RestFlushJobAction;
 import org.elasticsearch.xpack.ml.rest.job.RestForecastJobAction;
@@ -1720,6 +1725,8 @@ public class MachineLearning extends Plugin
             if (JOB_EXPORT_FEATURE_FLAG.isEnabled()) {
                 restHandlers.add(new RestExportJobAction());
                 restHandlers.add(new RestImportJobAction());
+                restHandlers.add(new RestBulkJobsActions.Export());
+                restHandlers.add(new RestBulkJobsActions.Import());
             }
             restHandlers.add(new RestForecastJobAction());
             restHandlers.add(new RestDeleteForecastAction());
@@ -1831,6 +1838,8 @@ public class MachineLearning extends Plugin
             if (JOB_EXPORT_FEATURE_FLAG.isEnabled()) {
                 actionHandlers.add(new ActionHandler(ExportJobAction.INSTANCE, TransportExportJobAction.class));
                 actionHandlers.add(new ActionHandler(ImportJobAction.INSTANCE, TransportImportJobAction.class));
+                actionHandlers.add(new ActionHandler(ExportJobsAction.INSTANCE, TransportExportJobsAction.class));
+                actionHandlers.add(new ActionHandler(ImportJobsAction.INSTANCE, TransportImportJobsAction.class));
             }
             actionHandlers.add(new ActionHandler(UpdateProcessAction.INSTANCE, TransportUpdateProcessAction.class));
             actionHandlers.add(new ActionHandler(ForecastJobAction.INSTANCE, TransportForecastJobAction.class));

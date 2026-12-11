@@ -1,0 +1,140 @@
+/*
+ * Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
+ * or more contributor license agreements. Licensed under the Elastic License
+ * 2.0; you may not use this file except in compliance with the Elastic License
+ * 2.0.
+ */
+package org.elasticsearch.xpack.ml.job.export;
+
+import org.elasticsearch.ResourceNotFoundException;
+import org.elasticsearch.action.ActionListener;
+import org.elasticsearch.cluster.service.ClusterService;
+import org.elasticsearch.common.bytes.BytesReference;
+import org.elasticsearch.common.xcontent.XContentHelper;
+import org.elasticsearch.core.Nullable;
+import org.elasticsearch.persistent.PersistentTasksCustomMetadata;
+import org.elasticsearch.xcontent.ToXContent;
+import org.elasticsearch.xcontent.XContentType;
+import org.elasticsearch.xpack.core.ml.MlTasks;
+import org.elasticsearch.xpack.core.ml.datafeed.DatafeedConfig;
+import org.elasticsearch.xpack.core.ml.job.config.Job;
+import org.elasticsearch.xpack.core.ml.job.messages.Messages;
+import org.elasticsearch.xpack.core.ml.job.process.autodetect.state.ModelSnapshot;
+import org.elasticsearch.xpack.ml.datafeed.persistence.DatafeedConfigProvider;
+import org.elasticsearch.xpack.ml.job.JobManager;
+import org.elasticsearch.xpack.ml.job.persistence.JobResultsProvider;
+import org.elasticsearch.xpack.ml.process.MlControllerHolder;
+
+import java.io.IOException;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+
+import static org.elasticsearch.xpack.core.ml.utils.ToXContentParams.EXCLUDE_GENERATED;
+
+/** Runs every check of an export that can fail before the first byte and returns what the streamer writes. */
+public final class ExportPlanner {
+
+    private static final ToXContent.Params EXCLUDE_GENERATED_PARAMS = new ToXContent.MapParams(Map.of(EXCLUDE_GENERATED, "true"));
+
+    private final ClusterService clusterService;
+    private final JobManager jobManager;
+    private final JobResultsProvider jobResultsProvider;
+    private final DatafeedConfigProvider datafeedConfigProvider;
+    private final JobExportStateAccess stateAccess;
+    private final MlControllerHolder mlControllerHolder;
+
+    public ExportPlanner(
+        ClusterService clusterService,
+        JobManager jobManager,
+        JobResultsProvider jobResultsProvider,
+        DatafeedConfigProvider datafeedConfigProvider,
+        JobExportStateAccess stateAccess,
+        MlControllerHolder mlControllerHolder
+    ) {
+        this.clusterService = clusterService;
+        this.jobManager = jobManager;
+        this.jobResultsProvider = jobResultsProvider;
+        this.datafeedConfigProvider = datafeedConfigProvider;
+        this.stateAccess = stateAccess;
+        this.mlControllerHolder = mlControllerHolder;
+    }
+
+    public JobExportStateAccess stateAccess() {
+        return stateAccess;
+    }
+
+    /** Reads the job IDs of the plan, as the streamer needs them again at the end for a categorization job. */
+    public JobExportStreamer.SnapshotIdReader snapshotIdReader(String jobId) {
+        return l -> jobManager.getJob(jobId, l.delegateFailureAndWrap((l2, current) -> l2.onResponse(current.getModelSnapshotId())));
+    }
+
+    public void plan(String jobId, @Nullable String requestedSnapshotId, ActionListener<JobExportStreamer.Plan> listener) {
+        jobManager.getJob(jobId, listener.delegateFailureAndWrap((l, job) -> {
+            String snapshotId = JobExportSelection.snapshotIdToExport(job, requestedSnapshotId);
+            jobResultsProvider.getModelSnapshot(job.getId(), snapshotId, true, result -> {
+                if (result == null) {
+                    l.onFailure(
+                        new ResourceNotFoundException(Messages.getMessage(Messages.REST_NO_SUCH_MODEL_SNAPSHOT, snapshotId, job.getId()))
+                    );
+                    return;
+                }
+                ModelSnapshot snapshot = result.result;
+                findDatafeed(job, l.delegateFailureAndWrap((l2, datafeed) -> {
+                    JobExportPreflight.run(job, snapshot, stateAccess, l2.delegateFailureAndWrap((l3, stateDocs) -> {
+                        l3.onResponse(buildPlan(job, snapshot, datafeed, stateDocs));
+                    }));
+                }));
+            }, l::onFailure);
+        }));
+    }
+
+    private void findDatafeed(Job job, ActionListener<DatafeedConfig> listener) {
+        datafeedConfigProvider.findDatafeedIdsForJobIds(List.of(job.getId()), listener.delegateFailureAndWrap((l, ids) -> {
+            if (ids.isEmpty()) {
+                l.onResponse(null);
+            } else {
+                datafeedConfigProvider.getDatafeedConfig(
+                    ids.iterator().next(),
+                    null,
+                    l.delegateFailureAndWrap((l2, b) -> { l2.onResponse(b.build()); })
+                );
+            }
+        }));
+    }
+
+    private JobExportStreamer.Plan buildPlan(
+        Job job,
+        ModelSnapshot snapshot,
+        @Nullable DatafeedConfig datafeed,
+        JobExportPreflight.StateDocs stateDocs
+    ) throws IOException {
+        var state = clusterService.state();
+        var jobState = MlTasks.getJobState(job.getId(), PersistentTasksCustomMetadata.get(state.metadata().getDefaultProject()));
+        var source = JobExportManifest.Source.local(state.metadata().clusterUUID(), mlControllerHolder);
+        return new JobExportStreamer.Plan(
+            job.getId(),
+            snapshot.getSnapshotId(),
+            job.getAnalysisConfig().getCategorizationFieldName() != null,
+            JobExportManifest.build(
+                Instant.now(),
+                source,
+                job,
+                jobState,
+                snapshot,
+                datafeed,
+                stateDocs.modelStateDocIds(),
+                stateDocs.categorizerStateDocIds()
+            ),
+            toJson(job),
+            datafeed == null ? null : JobExportDatafeedJson.toJson(datafeed),
+            toJson(snapshot),
+            stateDocs.modelStateDocIds(),
+            stateDocs.categorizerStateDocIds()
+        );
+    }
+
+    private static BytesReference toJson(ToXContent value) throws IOException {
+        return XContentHelper.toXContent(value, XContentType.JSON, EXCLUDE_GENERATED_PARAMS, false);
+    }
+}

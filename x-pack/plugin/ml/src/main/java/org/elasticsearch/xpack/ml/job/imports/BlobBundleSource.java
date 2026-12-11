@@ -30,13 +30,21 @@ public final class BlobBundleSource implements EntrySource {
     private final BlobStore store;
     private final BlobPath root;
     private final OperationPurpose purpose;
+    @Nullable
+    private final String jobId;
     private List<String> names;
     private int next;
 
     public BlobBundleSource(BlobStore store, BlobPath root, OperationPurpose purpose) {
+        this(store, root, purpose, null);
+    }
+
+    /** With a job ID, manifest.json and checksums.json are read from {@code jobs/<jobId>/}, as {@code BlobEntrySink} wrote them. */
+    public BlobBundleSource(BlobStore store, BlobPath root, OperationPurpose purpose, @Nullable String jobId) {
         this.store = store;
         this.root = root;
         this.purpose = purpose;
+        this.jobId = jobId;
     }
 
     @Override
@@ -83,7 +91,9 @@ public final class BlobBundleSource implements EntrySource {
     private BlobContainer container(String entryName) {
         BlobPath path = root;
         int slash = entryName.lastIndexOf('/');
-        if (slash >= 0) {
+        if (slash < 0 && jobId != null) {
+            path = path.add("jobs").add(jobId);
+        } else if (slash >= 0) {
             for (String segment : entryName.substring(0, slash).split("/")) {
                 path = path.add(segment);
             }

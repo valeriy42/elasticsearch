@@ -12,6 +12,7 @@ import org.elasticsearch.common.blobstore.BlobPath;
 import org.elasticsearch.common.blobstore.BlobStore;
 import org.elasticsearch.common.blobstore.OperationPurpose;
 import org.elasticsearch.common.bytes.BytesReference;
+import org.elasticsearch.core.Nullable;
 import org.elasticsearch.core.Releasable;
 
 import java.io.IOException;
@@ -30,10 +31,27 @@ public final class BlobEntrySink implements ZipEntrySink {
     private final BlobPath root;
     private final OperationPurpose purpose;
 
+    @Nullable
+    private final String jobId;
+    private final Runnable onClose;
+    private volatile boolean complete;
+
     public BlobEntrySink(BlobStore store, BlobPath root, OperationPurpose purpose) {
+        this(store, root, purpose, null, () -> {});
+    }
+
+    /** With a job ID, the two entries at the root (manifest and checksums) go to {@code jobs/<jobId>/} so each job has its own directory. */
+    public BlobEntrySink(BlobStore store, BlobPath root, OperationPurpose purpose, @Nullable String jobId, Runnable onClose) {
         this.store = Objects.requireNonNull(store);
         this.root = Objects.requireNonNull(root);
         this.purpose = Objects.requireNonNull(purpose);
+        this.jobId = jobId;
+        this.onClose = onClose;
+    }
+
+    /** True once checksums.json was written, which is the marker of a complete job directory. */
+    public boolean complete() {
+        return complete;
     }
 
     private boolean draining;
@@ -65,7 +83,9 @@ public final class BlobEntrySink implements ZipEntrySink {
         try {
             int slash = entryName.lastIndexOf('/');
             BlobPath path = root;
-            if (slash >= 0) {
+            if (slash < 0 && jobId != null) {
+                path = path.add("jobs").add(jobId);
+            } else if (slash >= 0) {
                 for (String segment : entryName.substring(0, slash).split("/")) {
                     path = path.add(segment);
                 }
@@ -74,6 +94,7 @@ public final class BlobEntrySink implements ZipEntrySink {
             String leaf = entryName.substring(slash + 1);
             if (MARKER.equals(entryName)) {
                 container.writeBlobAtomic(purpose, leaf, content, true);
+                complete = true;
             } else {
                 container.writeBlob(purpose, leaf, content, true);
             }
@@ -83,5 +104,7 @@ public final class BlobEntrySink implements ZipEntrySink {
     }
 
     @Override
-    public void close() {}
+    public void close() {
+        onClose.run();
+    }
 }

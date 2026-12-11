@@ -227,6 +227,15 @@ public class JobManager {
             }
     }
 
+    /** The checks of put job that write nothing: limits, retention, categorization analyzer and the config build. */
+    public Job validatedJob(Job.Builder jobBuilder, AnalysisRegistry analysisRegistry, ClusterState state) throws IOException {
+        MlConfigVersion minNodeVersion = MlConfigVersion.getMinMlConfigVersion(state.getNodes());
+        jobBuilder.validateAnalysisLimitsAndSetDefaults(maxModelMemoryLimitSupplier.get());
+        jobBuilder.validateModelSnapshotRetentionSettingsAndSetDefaults();
+        validateCategorizationAnalyzerOrSetDefault(jobBuilder, analysisRegistry, minNodeVersion);
+        return jobBuilder.build(new Date());
+    }
+
     /**
      * Stores the anomaly job configuration
      */
@@ -237,14 +246,7 @@ public class JobManager {
         ActionListener<PutJobAction.Response> actionListener
     ) throws IOException {
 
-        MlConfigVersion minNodeVersion = MlConfigVersion.getMinMlConfigVersion(state.getNodes());
-
-        Job.Builder jobBuilder = request.getJobBuilder();
-        jobBuilder.validateAnalysisLimitsAndSetDefaults(maxModelMemoryLimitSupplier.get());
-        jobBuilder.validateModelSnapshotRetentionSettingsAndSetDefaults();
-        validateCategorizationAnalyzerOrSetDefault(jobBuilder, analysisRegistry, minNodeVersion);
-
-        Job job = jobBuilder.build(new Date());
+        Job job = validatedJob(request.getJobBuilder(), analysisRegistry, state);
 
         ActionListener<Boolean> putJobListener = new ActionListener<>() {
             @Override

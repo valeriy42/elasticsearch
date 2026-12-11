@@ -474,6 +474,33 @@ public class DatafeedConfigProvider {
         }
     }
 
+    /** The IDs among {@code ids} that exist. Unlike expand, a missing explicit ID is not an error. */
+    public void datafeedIdMatches(List<String> ids, ActionListener<List<String>> listener) {
+        SearchSourceBuilder sourceBuilder = new SearchSourceBuilder().query(
+            new BoolQueryBuilder().filter(new TermsQueryBuilder(DatafeedConfig.ID.getPreferredName(), ids))
+        );
+        sourceBuilder.fetchSource(false);
+        sourceBuilder.docValueField(DatafeedConfig.ID.getPreferredName(), null);
+        SearchRequest searchRequest = client.prepareSearch(MlConfigIndex.indexName())
+            .setIndicesOptions(IndicesOptions.lenientExpandOpen())
+            .setSource(sourceBuilder)
+            .setSize(ids.size())
+            .request();
+        executeAsyncWithOrigin(
+            client.threadPool().getThreadContext(),
+            ML_ORIGIN,
+            searchRequest,
+            listener.<SearchResponse>delegateFailureAndWrap((delegate, response) -> {
+                List<String> matched = new ArrayList<>();
+                for (SearchHit hit : response.getHits().getHits()) {
+                    matched.add(hit.field(DatafeedConfig.ID.getPreferredName()).getValue());
+                }
+                delegate.onResponse(matched);
+            }),
+            client::search
+        );
+    }
+
     /**
      * Expands an expression into the set of matching names. {@code expresssion}
      * may be a wildcard, a datafeed ID or a list of those.

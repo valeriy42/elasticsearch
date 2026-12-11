@@ -6,58 +6,29 @@
  */
 package org.elasticsearch.xpack.ml.action.job;
 
-import org.elasticsearch.ResourceNotFoundException;
 import org.elasticsearch.action.ActionListener;
 import org.elasticsearch.action.support.ActionFilters;
 import org.elasticsearch.action.support.HandledTransportAction;
 import org.elasticsearch.client.internal.Client;
 import org.elasticsearch.cluster.service.ClusterService;
-import org.elasticsearch.common.bytes.BytesReference;
 import org.elasticsearch.common.util.concurrent.EsExecutors;
-import org.elasticsearch.common.xcontent.XContentHelper;
-import org.elasticsearch.core.Nullable;
 import org.elasticsearch.injection.guice.Inject;
-import org.elasticsearch.persistent.PersistentTasksCustomMetadata;
 import org.elasticsearch.tasks.Task;
 import org.elasticsearch.transport.TransportService;
-import org.elasticsearch.xcontent.ToXContent;
-import org.elasticsearch.xcontent.XContentType;
-import org.elasticsearch.xpack.core.ml.MlTasks;
 import org.elasticsearch.xpack.core.ml.action.ExportJobAction;
-import org.elasticsearch.xpack.core.ml.datafeed.DatafeedConfig;
-import org.elasticsearch.xpack.core.ml.job.config.Job;
-import org.elasticsearch.xpack.core.ml.job.messages.Messages;
-import org.elasticsearch.xpack.core.ml.job.process.autodetect.state.ModelSnapshot;
 import org.elasticsearch.xpack.ml.datafeed.persistence.DatafeedConfigProvider;
 import org.elasticsearch.xpack.ml.job.JobManager;
 import org.elasticsearch.xpack.ml.job.export.ChunkedZipSink;
-import org.elasticsearch.xpack.ml.job.export.JobExportDatafeedJson;
-import org.elasticsearch.xpack.ml.job.export.JobExportManifest;
-import org.elasticsearch.xpack.ml.job.export.JobExportPreflight;
-import org.elasticsearch.xpack.ml.job.export.JobExportSelection;
+import org.elasticsearch.xpack.ml.job.export.ExportPlanner;
 import org.elasticsearch.xpack.ml.job.export.JobExportStateAccess;
 import org.elasticsearch.xpack.ml.job.export.JobExportStreamer;
 import org.elasticsearch.xpack.ml.job.persistence.JobResultsProvider;
 import org.elasticsearch.xpack.ml.process.MlControllerHolder;
 
-import java.io.IOException;
-import java.time.Instant;
-import java.util.List;
-import java.util.Map;
-
-import static org.elasticsearch.xpack.core.ml.utils.ToXContentParams.EXCLUDE_GENERATED;
-
 /** Runs every check that can fail before the first byte, then returns a response that streams the bundle. */
 public class TransportExportJobAction extends HandledTransportAction<ExportJobAction.Request, ExportJobAction.Response> {
 
-    private static final ToXContent.Params EXCLUDE_GENERATED_PARAMS = new ToXContent.MapParams(Map.of(EXCLUDE_GENERATED, "true"));
-
-    private final ClusterService clusterService;
-    private final JobManager jobManager;
-    private final JobResultsProvider jobResultsProvider;
-    private final DatafeedConfigProvider datafeedConfigProvider;
-    private final JobExportStateAccess stateAccess;
-    private final MlControllerHolder mlControllerHolder;
+    private final ExportPlanner planner;
 
     @Inject
     public TransportExportJobAction(
@@ -71,90 +42,30 @@ public class TransportExportJobAction extends HandledTransportAction<ExportJobAc
         MlControllerHolder mlControllerHolder
     ) {
         super(ExportJobAction.NAME, transportService, actionFilters, ExportJobAction.Request::new, EsExecutors.DIRECT_EXECUTOR_SERVICE);
-        this.clusterService = clusterService;
-        this.jobManager = jobManager;
-        this.jobResultsProvider = jobResultsProvider;
-        this.datafeedConfigProvider = datafeedConfigProvider;
-        this.stateAccess = new JobExportStateAccess(client);
-        this.mlControllerHolder = mlControllerHolder;
+        this.planner = new ExportPlanner(
+            clusterService,
+            jobManager,
+            jobResultsProvider,
+            datafeedConfigProvider,
+            new JobExportStateAccess(client),
+            mlControllerHolder
+        );
     }
 
     @Override
     protected void doExecute(Task task, ExportJobAction.Request request, ActionListener<ExportJobAction.Response> listener) {
-        jobManager.getJob(request.getJobId(), listener.delegateFailureAndWrap((l, job) -> {
-            String snapshotId = JobExportSelection.snapshotIdToExport(job, request.getSnapshotId());
-            jobResultsProvider.getModelSnapshot(job.getId(), snapshotId, true, result -> {
-                if (result == null) {
-                    l.onFailure(
-                        new ResourceNotFoundException(Messages.getMessage(Messages.REST_NO_SUCH_MODEL_SNAPSHOT, snapshotId, job.getId()))
-                    );
-                    return;
-                }
-                ModelSnapshot snapshot = result.result;
-                findDatafeed(job, l.delegateFailureAndWrap((l2, datafeed) -> {
-                    JobExportPreflight.run(job, snapshot, stateAccess, l2.delegateFailureAndWrap((l3, stateDocs) -> {
-                        l3.onResponse(buildResponse(job, snapshot, datafeed, stateDocs));
-                    }));
-                }));
-            }, l::onFailure);
+        planner.plan(request.getJobId(), request.getSnapshotId(), listener.delegateFailureAndWrap((l, plan) -> {
+            l.onResponse(
+                new ExportJobAction.Response(
+                    request.getJobId() + "-export",
+                    zip -> new JobExportStreamer(
+                        plan,
+                        new ChunkedZipSink(zip),
+                        planner.stateAccess(),
+                        planner.snapshotIdReader(request.getJobId())
+                    ).start()
+                )
+            );
         }));
-    }
-
-    private void findDatafeed(Job job, ActionListener<DatafeedConfig> listener) {
-        datafeedConfigProvider.findDatafeedIdsForJobIds(List.of(job.getId()), listener.delegateFailureAndWrap((l, ids) -> {
-            if (ids.isEmpty()) {
-                l.onResponse(null);
-            } else {
-                datafeedConfigProvider.getDatafeedConfig(
-                    ids.iterator().next(),
-                    null,
-                    l.delegateFailureAndWrap((l2, b) -> { l2.onResponse(b.build()); })
-                );
-            }
-        }));
-    }
-
-    private ExportJobAction.Response buildResponse(
-        Job job,
-        ModelSnapshot snapshot,
-        @Nullable DatafeedConfig datafeed,
-        JobExportPreflight.StateDocs stateDocs
-    ) throws IOException {
-        var state = clusterService.state();
-        var jobState = MlTasks.getJobState(job.getId(), PersistentTasksCustomMetadata.get(state.metadata().getDefaultProject()));
-        var source = JobExportManifest.Source.local(state.metadata().clusterUUID(), mlControllerHolder);
-        var plan = new JobExportStreamer.Plan(
-            job.getId(),
-            snapshot.getSnapshotId(),
-            job.getAnalysisConfig().getCategorizationFieldName() != null,
-            JobExportManifest.build(
-                Instant.now(),
-                source,
-                job,
-                jobState,
-                snapshot,
-                datafeed,
-                stateDocs.modelStateDocIds(),
-                stateDocs.categorizerStateDocIds()
-            ),
-            toJson(job),
-            datafeed == null ? null : JobExportDatafeedJson.toJson(datafeed),
-            toJson(snapshot),
-            stateDocs.modelStateDocIds(),
-            stateDocs.categorizerStateDocIds()
-        );
-        return new ExportJobAction.Response(
-            job.getId() + "-export",
-            zip -> new JobExportStreamer(
-                plan,
-                new ChunkedZipSink(zip),
-                stateAccess,
-                l -> jobManager.getJob(job.getId(), l.delegateFailureAndWrap((l2, current) -> l2.onResponse(current.getModelSnapshotId())))
-            ).start()
-        );
-    }
-
-    private static BytesReference toJson(ToXContent value) throws IOException {
-        return XContentHelper.toXContent(value, XContentType.JSON, EXCLUDE_GENERATED_PARAMS, false);
     }
 }
